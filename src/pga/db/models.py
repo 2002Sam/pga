@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import (
     text,
-    Boolean, Float, ForeignKey, Index, Integer, MetaData, String, Text, UniqueConstraint, Uuid,
+    BigInteger, Boolean, Float, ForeignKey, Index, Integer, MetaData, String, Text, UniqueConstraint, Uuid,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -1060,3 +1060,60 @@ class AgentVersion(Base):
     promoted_at: Mapped[datetime | None] = mapped_column(Tz())
 
     __table_args__ = (Index("ix_agent_versions_user_time", "user_id", "created_at"),)
+
+
+# ---------------------------------------------------------------- Decentralized Mesh Sync
+
+
+class MeshEvent(Base):
+    """Append-only database and file events for cursor-based peer catch-up."""
+    __tablename__ = "mesh_events"
+    seq: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True, nullable=False, index=True)
+    origin_node_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    origin_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    hlc_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)          # db_batch | file_put | file_delete
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index("ix_mesh_events_origin_seq", "origin_node_id", "origin_seq"),
+        Index("ix_mesh_events_hlc", "hlc_ms"),
+    )
+
+
+class MeshPeerState(Base):
+    """Last known sync cursor and health state for each peer node in the decentralized mesh."""
+    __tablename__ = "mesh_peer_state"
+    peer_node_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    peer_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    peer_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    last_remote_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    watermarks: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(Tz())
+    last_sync_at: Mapped[datetime | None] = mapped_column(Tz())
+    status: Mapped[str] = mapped_column(String(24), default="offline", nullable=False)   # online | syncing | offline
+    last_error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(Tz(), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class MeshFile(Base):
+    """Last file version accounted for in the journal, including across server restarts."""
+    __tablename__ = "mesh_files"
+    path: Mapped[str] = mapped_column(Text, primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    mtime_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    pending: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class MeshInvitation(Base):
+    """Private to the issuing database. A claimed invitation also records the return route."""
+    __tablename__ = "mesh_invitations"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    issuer: Mapped[str] = mapped_column(String(64), nullable=False)
+    origin: Mapped[str] = mapped_column(Text, nullable=False)
+    expires: Mapped[datetime] = mapped_column(Tz(), nullable=False)
+    claimant: Mapped[str | None] = mapped_column(String(64))
+    peer_url: Mapped[str | None] = mapped_column(Text)

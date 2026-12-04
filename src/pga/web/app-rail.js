@@ -25,7 +25,7 @@ function renderRail() {
 }
 async function loadForest() {
   S.forest = await api(`/v1/users/${S.uid}/forest${EN ? "?lang=en" : ""}`);
-  try { S.liveRuns = await liveSnap(); } catch { S.liveRuns = []; }   // not S.live: that is the answer being watched
+  try { S.liveRuns = (await liveSnap(undefined, true)).map(({id, running}) => ({id, running})); } catch { S.liveRuns = []; }   // not S.live: that is the answer being watched
   if (!document.activeElement?.matches?.("#seedText")) renderRail();
   if (S.view === "home") renderHome();
 }
@@ -38,7 +38,7 @@ async function loadChats() {
     // Only change the heading: repainting the transcript here would disturb typing
     // and reading while the background title arrives.
     if (S.view === 'chats' && S.chat && !S.imp && !S.lineView && !S.treeItem) {
-      const title = all.find(c => c.key === S.chat)?.title, heading = $('#chead h1');
+      const title = (typeof isQaFeed === 'function' && isQaFeed(S.chat)) ? L("对话总集", "Conversations") : all.find(c => c.key === S.chat)?.title, heading = $('#chead h1');
       if (title && heading && heading.textContent !== title) heading.textContent = title;
     }
     if (renamed) {
@@ -56,10 +56,12 @@ async function loadChats() {
 
 function show(view, opts = {}) {
   S.view = view; closeCtx();
-  ["Home", "Tree", "Chats", "Notes", "Looks", "Graph"].forEach((v) => { const el = $("#v" + v); if (el) el.hidden = v.toLowerCase() !== view; });
+  globalThis.pgaNotifications?.place(view);
+  ["Home", "Tree", "Chats", "Notes", "Looks", "Graph", "Settings"].forEach((v) => { const el = $("#v" + v); if (el) el.hidden = v.toLowerCase() !== view; });
   $("#cmap") && (view !== "chats") && ($("#cmap").hidden = true);
   if (view === "tree" && opts.aim !== undefined && opts.aim !== S.aim) { S.aim = opts.aim; S.node = opts.node || null; S.bud = null; S.detail = {}; S.beh = {}; S.seen = new Set(); S.tree = null; S.drawer = false; S.op = null; }
   history.replaceState(null, "", qs()); renderRail();
+  if (view === "settings") { renderSettingsPage(opts.section); return; }
   if (view === "home") { document.title = "PGA"; renderHome(); }
   if (view === "tree") { $("#dlgIn").innerHTML = `<div class="empty">…</div>`; loadTree(); }
   if (view === "notes") return showNotes();

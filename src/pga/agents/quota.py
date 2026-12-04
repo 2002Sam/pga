@@ -13,27 +13,32 @@ Only the rate-limit fields are read from Codex session files, never the conversa
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
+import subprocess
+import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Lock
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 
 from pga.db.models import AgentRun
 from pga.db.types import utcnow
+from pga.agents import quota_pacing
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
-CODEX_SESSIONS = Path.home() / ".codex" / "sessions"
+CODEX_SESSIONS = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
 AUTH_ERROR = re.compile(r"(not logged in|authentication required|please run /login|unauthori[sz]ed|invalid api key|401|未登录)", re.I)
 LIMIT_ERROR = re.compile(r"(usage limit|rate limit|quota|exceeded your|too many requests|429|limit reached|hit your [\w ]*limit|"
                          r"session limit|weekly limit|额度|用量已)", re.I)
@@ -76,9 +81,16 @@ class Quota:
     source: str = ""
     resets_at: str | None = None
     exhausted: bool = False
+    pace: dict | None = None
 
     def as_dict(self) -> dict:
         return asdict(self)
+
+    def unavailable_reason(self, minimum: float) -> str:
+        if self.exhausted or (self.remaining is not None and (self.remaining <= 0 or self.remaining < minimum)):
+            detail = self.detail or (f"剩余 {self.remaining:.0%}" if self.remaining is not None else "额度已用尽")
+            return f"剩余用量不足（{detail}）"
+        return ""
 
 
 _refresh_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="quota-refresh")
@@ -140,22 +152,100 @@ def deepseek_balance(full: float = 50.0, *, deadline=None) -> Quota:
     return _cached(f"deepseek_balance:{full}", 300, look, deadline)
 
 
+@dataclass
+class AntigravityQuota(Quota):
+    credits: float | None = None
+    groups: list | None = None
+
+
+def antigravity_account(name, adapter) -> Quota:
+    """Read the signed-in CLI account without submitting a model prompt."""
+    exe = adapter.exe()
+    source = "antigravity_account"
+    if not exe:
+        return Quota(None, "找不到 Antigravity CLI", source)
+    env = adapter.env()
+
+    def command(which, cwd):
+        try:
+            run = subprocess.run(
+                [exe, "--settings", '{"disableSlashCommands":false}', "-p", "/" + which,
+                 "--output-format", "json", "--print-timeout", "10s"],
+                cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+            cmd = json.loads(run.stdout).get("command", {})
+            if run.returncode == 0 and cmd.get("name") == which and isinstance(cmd.get("data"), dict):
+                return cmd["data"]
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            pass
+        return {}
+
+    def look():
+        with tempfile.TemporaryDirectory(prefix="pga-agy-quota-") as cwd:
+            usage = command("usage", cwd)
+            credits = command("credits", cwd).get("remaining_credits")
+        if type(credits) not in (int, float) or credits < 0:
+            credits = None
+        groups = []
+        for group in usage.get("groups") or []:
+            if not isinstance(group, dict) or not isinstance(group.get("name"), str):
+                continue
+            buckets = []
+            for bucket in group.get("buckets") or []:
+                if not isinstance(bucket, dict):
+                    continue
+                fraction = bucket.get("remaining_fraction")
+                if type(fraction) not in (int, float) or not 0 <= fraction <= 1:
+                    continue
+                reset = bucket.get("reset_time")
+                buckets.append({"window": bucket.get("window") or bucket.get("name"), "remaining": fraction,
+                                "resets_at": reset if reset and not str(reset).startswith("1970-01-01") else None})
+            if buckets:
+                groups.append({"name": group["name"], "buckets": buckets})
+        detail = "Antigravity CLI" if groups or credits is not None else "无法读取账户额度，请检查 agy /usage 和 /credits"
+        return AntigravityQuota(None, detail, source, credits=credits, groups=groups)
+
+    account = hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest()
+    return _cached(f"{source}:{name}:{exe}:{account}", 60, look)
+
+
+def session_root(env: dict) -> Path:
+    return Path(env["CODEX_HOME"]).expanduser() / "sessions" if env.get("CODEX_HOME") else CODEX_SESSIONS
+
+
 def codex_sessions(root: Path | None = None, *, deadline=None) -> Quota:
     root = root or CODEX_SESSIONS
 
     def look() -> Quota:
         files = sorted(root.glob("*/*/*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:6]
         best, when = None, None
+        now = utcnow()
         for f in files:
-            last = None
+            modified = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc)
+            if best and (now - modified).total_seconds() > 2 * quota_pacing.HOUR:
+                break
             with f.open("rb") as fh:
                 for raw in fh:
-                    if b'"rate_limits"' in raw:
-                        last = raw
-            if last:
-                best, when = _find_limits(json.loads(last)), datetime.fromtimestamp(f.stat().st_mtime, timezone.utc)
-                if best:
-                    break
+                    if b'"rate_limits"' not in raw:
+                        continue
+                    try:
+                        event = json.loads(raw)
+                    except ValueError:  # a CLI append may still be in flight
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    payload = event.get("payload")
+                    limits = event.get("rate_limits") or (payload.get("rate_limits") if isinstance(payload, dict) else None)
+                    if not isinstance(limits, dict) or not any(isinstance(limits.get(k), dict) for k in ("primary", "secondary")):
+                        continue
+                    try:
+                        at = datetime.fromisoformat(event.get("timestamp") or "")
+                    except (TypeError, ValueError):
+                        at = None
+                    if at and at.tzinfo and 0 <= (now - at).total_seconds() <= 2 * quota_pacing.HOUR:
+                        quota_pacing.observe(root, limits, at.timestamp())
+                    stamp = at if at and at.tzinfo else modified
+                    if when is None or stamp >= when:
+                        best, when = limits, stamp
         if not best:
             return Quota(None, "还没有 Codex 额度记录（用一次 ChatGPT/Codex 后出现）", "codex_sessions")
         parts, used, reset = [], 0.0, None
@@ -176,22 +266,6 @@ def codex_sessions(root: Path | None = None, *, deadline=None) -> Quota:
         return Quota(max(0.0, 1 - used / 100), " · ".join(parts) + stale, "codex_sessions",
                      resets_at=reset.isoformat() if reset else None, exhausted=used >= 100)
     return _cached(f"codex_sessions:{root}", 120, look, deadline)
-
-
-def _find_limits(o: Any) -> dict | None:
-    if isinstance(o, dict):
-        if isinstance(o.get("rate_limits"), dict):
-            return o["rate_limits"]
-        for v in o.values():
-            r = _find_limits(v)
-            if r:
-                return r
-    elif isinstance(o, list):
-        for v in o:
-            r = _find_limits(v)
-            if r:
-                return r
-    return None
 
 
 def observed(session: "Session", agent: str, window_hours: float = 5, window_runs: int = 40, now: datetime | None = None) -> Quota:
@@ -230,6 +304,27 @@ def needs_login(session: "Session", agent: str, now: datetime | None = None, cle
     return None
 
 
+def codex_account_quota(name: str, cfg: dict, *, deadline=None) -> Quota:
+    from pga.agents import links
+    env = cfg.get("env") or {}
+    root = session_root(env)
+    live = links.live_quota(name) if env.get("CODEX_HOME") else links.shared_quota("codex_live")
+    if live:
+        q = Quota(live.get("remaining"), live.get("detail", ""), "codex_live", live.get("resets_at"), bool(live.get("exhausted")))
+        if live.get("windows"):
+            quota_pacing.observe(root, live["windows"], datetime.fromisoformat(live["at"]).timestamp())
+        elif not quota_pacing.forecast(root, utcnow().timestamp()):
+            codex_sessions(root, deadline=deadline)  # older persisted link records lack window data
+    else:
+        q = codex_sessions(root, deadline=deadline)
+    pace = quota_pacing.forecast(root, utcnow().timestamp())
+    if not pace:
+        return q
+    detail = (f" · {pace['window_minutes'] / 60:g} 小时窗口，日均可用 {pace['daily_budget']:.1f} 个百分点，"
+              f"当前每天消耗 {pace['daily_rate']:.1f} 个百分点")
+    return replace(q, detail=q.detail + detail, pace=pace)
+
+
 def for_agent(session: "Session", name: str, cfg: dict, adapter_type: str, *, deadline=None) -> Quota:
     from pga.agents import links
     if adapter_type != "llm":
@@ -240,16 +335,8 @@ def for_agent(session: "Session", name: str, cfg: dict, adapter_type: str, *, de
     src = q.get("source") or ("observed" if adapter_type != "llm" else "none")
     if src == "deepseek_balance":
         return deepseek_balance(float(q.get("full", 50)), deadline=deadline)
-    if src == "codex_sessions" and (cfg.get("env") or {}).get("CODEX_HOME"):   # another ChatGPT account: its own limits
-        live = links.live_quota(name)
-        if live:
-            return Quota(live.get("remaining"), live.get("detail", ""), "codex_live", live.get("resets_at"), bool(live.get("exhausted")))
-        return codex_sessions(Path(str(cfg["env"]["CODEX_HOME"])).expanduser() / "sessions", deadline=deadline)
     if src == "codex_sessions":
-        live = links.live_quota(name) or links.shared_quota("codex_live")      # read from the app server, if fresh
-        if live:
-            return Quota(live.get("remaining"), live.get("detail", ""), "codex_live", live.get("resets_at"), bool(live.get("exhausted")))
-        return codex_sessions(deadline=deadline)
+        return codex_account_quota(name, cfg, deadline=deadline)
     if src == "observed":
         return observed(session, name, float(q.get("window_hours", 5)), int(q.get("window_runs", 40)))
     return Quota(None, "", src)

@@ -23,7 +23,20 @@ function paintComposer(html) {
   }
   const draft = focused ? {value:box.value, start:box.selectionStart, end:box.selectionEnd,
     direction:box.selectionDirection, top:box.scrollTop} : null;
-  host.innerHTML = html;
+  // Detaching a range input cancels the browser's active drag. Refresh its siblings in place.
+  const rail = host.dataset.composerKey === key && host.querySelector('#modelRail');
+  if (rail?.parentElement) {
+    const inner = rail.parentElement;
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const nextInner = template.content.firstElementChild;
+    const bar = nextInner.querySelector('.cbar');
+    for (const child of [...inner.childNodes]) if (child !== rail) child.remove();
+    while (nextInner.firstChild && nextInner.firstChild !== bar) rail.before(nextInner.firstChild);
+    inner.append(...nextInner.childNodes);
+  } else {
+    host.innerHTML = html;
+  }
   host.dataset.composerKey = key;
   const next = host.querySelector('#chatText');
   if (next && (S.sending || S.regenBusy)) next.placeholder = L('可以继续输入 · 发送时插入当前任务，不支持时排队', 'Keep typing · Send inserts into the current task, or queues if unavailable');
@@ -136,7 +149,7 @@ function continueTaskButton(t) {
 function userActs(t, key, prevRun) {
   if (!t.run) return "";
   return `<div class="macts right"><button data-act="copy" data-text="${esc(t.text)}" title="${L("复制", "Copy")}">${I.copy}</button>
-    ${t.thread && S.chat?.endsWith("-execute") ? continueTaskButton(t) : questionBranchButton(t.run, key)}
+    ${t.thread ? continueTaskButton(t) : questionBranchButton(t.run, key)}
     <button data-act="edit" data-run="${t.run}" data-key="${esc(key)}" data-prev="${esc(prevRun || "")}" title="${L("改一改再问：长成一条新分支，原来的不动", "Edit and ask again: grows a new branch, the original stays")}">${I.edit}</button></div>`;
 }
 function replyActs(t, key) {
@@ -153,7 +166,8 @@ function replyActs(t, key) {
     ${vs.length > 1 ? `<button class="txt ${typeof sideOn === "function" && sideOn(t) ? "on" : ""}" data-act="sideby" data-run="${t.run}" title="${L("几个版本并排看", "Read the versions side by side")}">${L("并排", "Side by side")}</button>` : ""}
     <span class="sep"></span>
     <button class="txt" data-second="${t.run}" data-ckey="${esc(key)}" ${sb ? "disabled" : ""} title="${L("在当前窗口内开启双 Agent 分屏，分别回答并继续对话", "Compare two agents in this window and keep talking to both")}">${sb ? L("正在准备分屏…", "Opening…") : L("第二意见", "Second opinion")}</button>
-    ${t.thread && S.chat?.endsWith("-execute") ? continueTaskButton(t) : `<button class="txt" data-cbranch="${t.run}" data-ckey="${esc(key)}" title="${L("从这个回答之后分出一段新对话", "Branch after this answer")}">${L("从这里继续", "Carry on here")}</button>`}</div>`;
+    ${t.thread ? `${continueTaskButton(t)}
+    <button type="button" class="txt" data-qa-reply="${esc(t.run)}" data-qa-version="${esc(t.version || t.run)}" title="${L("接着这条回答继续追问", "Follow up on this answer")}">${L("追问这条回答", "Follow up on this answer")}</button>` : `<button class="txt" data-cbranch="${t.run}" data-ckey="${esc(key)}" title="${L("从这个回答之后分出一段新对话", "Branch after this answer")}">${L("从这里继续", "Carry on here")}</button>`}</div>`;
 }
 function editBox(t) {
   return `<div class="editbox"><textarea id="editText">${esc(t.text)}</textarea><div class="row2"><span class="dimt" style="font-size:12px">${L("改过的问题会长成一条新分支，原来那段保留在旁边。", "The edited question grows a new branch; the original stays beside it.")}</span><span class="grow"></span>
@@ -162,7 +176,7 @@ function editBox(t) {
 async function regen(run, key) {
   if (composerBusy()) return;
   let continueQueue = false;
-  S.regenBusy = run; renderChat(); startLive((c) => c.includes(":regen:" + run)); S.live.key = key;
+  S.regenBusy = run; renderChat(); startLive((c) => c.includes(":regen:" + run), undefined, {conversationFilter:{contains:":regen:" + run}}); S.live.key = key;
   try { const r = await liveRequest(`/v1/users/${S.uid}/chats/regen`, { body: { run, agent: $("#chatAgent")?.value || "auto" } }); continueQueue = !r.error && r.ok !== false && !r.stopped; if (r.error && !r.text) toast(r.error); }
   catch (err) { toast(err.message); }
   finally { S.regenBusy = null; stopLive(); await loadChat(key); await drainFollowups(key, continueQueue); }
@@ -223,7 +237,7 @@ function mic() {
 }
 async function prompts() { if (S.prompts == null) S.prompts = await api(`/v1/users/${S.uid}/prompts`).catch(() => []); return S.prompts; }
 let POP = null;                            // the "/" or "@" list above the composer: {box, kind, items, i, start}
-function closePop() { document.querySelector(".cpop")?.remove(); POP = null; }
+function closePop() { if (!POP) return; document.querySelector(".cpop")?.remove(); POP = null; }
 async function suggest(box) {
   const generation = box._suggestGeneration = (box._suggestGeneration || 0) + 1;
   if (box._pgaComposing) { closePop(); return; }
@@ -332,10 +346,19 @@ function openFound(key, cid) {
   if (cid) { const x = (S.tl?.sessions || []).find((y) => y.item === key); S.chat = null; S.imp = { cid, key, line: x?.line || key }; renderChat(); loadImported(cid); return; }
   S.imp = null; S.chat = key; S.tlSel = key; history.replaceState(null, "", qs()); renderTimeline(); renderChat(); loadChat(key);
 }
-async function renameChat(key) {
-  const cur = (S.allChats || []).find((c) => c.key === key)?.title || "";
+async function renameChat(key, shownTitle) {
+  if (typeof isQaFeed === "function" && isQaFeed(key)) return;
+  const cur = shownTitle || (S.allChats || []).find((c) => c.key === key)?.title || "";
   const t = prompt(L("这段对话叫什么？手动命名后会固定标题，留空恢复自动更新。", "Name this conversation. Manual names stay fixed; leave empty for automatic titles."), cur); if (t === null) return;
-  try { await api(`/v1/users/${S.uid}/chats/title`, { method: "PUT", body: { key, title: t } }); toast(L("改好了", "Renamed")); await loadChats(); await loadTimeline(); renderChat(); } catch (err) { toast(err.message); }
+  try {
+    const saved = await api(`/v1/users/${S.uid}/chats/title`, { method: "PUT", body: { key, title: t } });
+    (S.chatTitles ||= {})[key] = saved.title;
+    toast(L("改好了", "Renamed"));
+    await loadChats();
+    await loadTimeline();
+    if (S.view === "stage") stRender();
+    if (S.view === "chats") renderChat();
+  } catch (err) { toast(err.message); }
 }
 function exportChat(fmt) {
   const key = S.chat, turns = S.lineView ? [] : S.chatTurns[key] || [];
@@ -353,10 +376,13 @@ function exportChat(fmt) {
 
 /* ------------------------------------------------ keyboard shortcuts */
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
-const KEYS = [[`${MOD} ⇧ O`, L("新对话", "New chat")], [`${MOD} K`, L("搜索所有对话", "Search everything")], ["⇧ Esc", L("回到输入框", "Focus the composer")],
+const KEYS = [[`${MOD} ⇧ O`, L("新对话", "New chat")], [MOD === "⌘" ? "⌘S / Ctrl+S" : "Ctrl+S", L("搜索所有对话", "Search everything")], ["⇧ Esc", L("回到输入框", "Focus the composer")],
+  ["Ctrl+P", L("台面：显示或隐藏已固定的页面", "Stage: show or hide pinned pages")],
+  ["Ctrl K", L("固定或取消固定当前页面", "Pin or unpin the current page")],
   ["Ctrl ⇧", L("进入或离开当前对话输入框", "Enter or leave the current chat input")],
   [`${MOD} ⇧ S`, L("收起 / 展开左栏", "Toggle the sidebar")], [`${MOD} /`, L("这张快捷键表", "These shortcuts")], ["Esc", L("关闭弹窗或退出输入模式", "Close a dialog or leave the composer")], [`${MOD} Esc`, L("停止正在写的回答", "Stop the answer being written")],
   [`${MOD} ⇧ ;`, L("复制最后一个代码块", "Copy the last code block")], ["Enter / ⇧ Enter", L("发送 / 换行", "Send / new line")], ["/", L("（输入框开头）提示词库", "(at the start) prompt library")],
+  ["↑ / ↓", L("台面：回退 / 前进；已在末尾时，↓ 打开最近完成的对话", "Stage: back / forward. At the end, ↓ opens the latest finished chat")],
   ["@", L("交给某个 agent", "Hand it to an agent")], ["↑", L("（输入框为空时）上一条你发的话", "(empty composer) your last message")]];
 function showKeys() { modal(`<h2>${L("快捷键", "Keyboard shortcuts")}</h2><div class="keys">${KEYS.map(([k, d]) => `<div><kbd>${esc(k)}</kbd><span>${esc(d)}</span></div>`).join("")}</div>`); }
 
@@ -396,6 +422,22 @@ document.addEventListener("click", async (e) => {
       S.chatSys = { ...(S.chatSys || {}), [b.dataset.key]: r.text }; document.querySelector(".modal")?.remove(); toast(r.text ? L("设定已保存", "Instructions saved") : L("设定已清空", "Instructions cleared")); renderChat(); } catch (err) { toast(err.message); } }
   else if (a === "keys") showKeys();
 });
+// Mark input in capture phase, including manager drafts, the detached composer
+// and preview replies. Sibling documents share the same rendering thread.
+function markComposerInput(e) {
+  const t = e.target;
+  if (!(t.matches?.('textarea, input:not([type]), input[type="text"], input[type="search"]') || t.isContentEditable)) return;
+  const host = liveInputHost();
+  if (e.type === 'compositionstart') host.pgaComposingInput = t;
+  if ((e.type === 'compositionend' || e.type === 'focusout') && host.pgaComposingInput === t) host.pgaComposingInput = null;
+  host.pgaTypingUntil = Date.now() + 300;
+}
+for (const type of ['focusin', 'keydown', 'beforeinput', 'input', 'compositionstart', 'compositionend', 'focusout'])
+  document.addEventListener(type, markComposerInput, true);
+window.addEventListener('pagehide', () => {
+  const host = liveInputHost();
+  if (host.pgaComposingInput?.ownerDocument === document) host.pgaComposingInput = null;
+});
 // IME owns the composer while the user is choosing a character. Avoid layout
 // resets and suggestion rebuilds until the committed text is available.
 for (const type of ["compositionstart", "compositionend"]) document.addEventListener(type, e => {
@@ -407,7 +449,9 @@ for (const type of ["compositionstart", "compositionend"]) document.addEventList
   else { autoGrowSoon(t); suggest(t); }
 });
 document.addEventListener("input", (e) => {
-  if (e.target.id === "chatText" || e.target.id === "tnText") suggest(e.target);
+  if (e.target.id === "chatText" || e.target.id === "tnText") {
+    suggest(e.target);
+  }
   if (e.target.id === "sq") { clearTimeout(SQT); SQT = setTimeout(() => runSearch(e.target.value), 220); }
 });
 document.addEventListener("paste", (e) => {
@@ -436,7 +480,13 @@ document.addEventListener("keydown", (e) => {
   if (e.target.id === "editText" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); editSend(); return; }
   if (box && e.key === "ArrowUp" && !box.value && S.sentHist.length) { e.preventDefault(); e.stopImmediatePropagation(); box.value = S.sentHist[S.sentHist.length - 1]; autoGrow(box); return; }
   if (mod && e.shiftKey && k === "o") { e.preventDefault(); show("chats"); $("#newChat")?.click(); setTimeout(() => $("#chatText")?.focus(), 60); return; }
-  if (mod && !e.shiftKey && k === "k") { e.preventDefault(); searchBox(); return; }
+  if (k === "s" && mod && !(e.ctrlKey && e.metaKey) && !e.shiftKey && !e.altKey && !e.defaultPrevented) {
+    if (document.activeElement?.closest?.("#pgaFilePanel")) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat && !$("#sq")) searchBox();
+    return;
+  }
   if (mod && e.shiftKey && k === "s") { e.preventDefault(); setMini(!S.mini); return; }
   if (mod && (k === "/" || e.code === "Slash")) { e.preventDefault(); showKeys(); return; }
   if (mod && e.shiftKey && (k === ";" || e.code === "Semicolon")) { e.preventDefault(); const cs = document.querySelectorAll("#cdlgIn pre code, #dlgIn pre code"); if (cs.length) copyText(cs[cs.length - 1].textContent); return; }

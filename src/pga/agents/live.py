@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import copy
+from datetime import datetime, timezone
 from contextlib import contextmanager
 import threading
 import time
@@ -150,6 +151,8 @@ def append(lid: str | None, text: str) -> None:
     with _LOCK:
         r = _RUNS.get(lid)
         if r is not None:
+            if text.strip() and not text.lstrip().startswith(("→ ", "$ ", "（搜索）", "（思考）")):
+                _close_open_think(r)
             updated = (r["text"] + text)[-MAX_TEXT:]
             if updated != r["text"]:
                 r["text"] = updated
@@ -178,6 +181,22 @@ MAX_IMAGES = 12                  # the latest screenshots of a running answer, k
 MAX_TRANSLATION = 12000          # keep translated progress bounded like the source text
 
 
+def _close_open_think(run: dict, call: str | None = None) -> bool:
+    """Finalize any in-progress thinking step so its duration settles cleanly."""
+    now = time.time()
+    closed = False
+    for st in reversed(run.get("steps") or []):
+        if st.get("t") != "think" or st.get("secs") is not None:
+            continue
+        if call and st.get("id") and st.get("id") != call:
+            continue
+        st["secs"] = round(max(0.0, now - float(st.get("at") or now)), 1)
+        closed = True
+        if call:
+            break
+    return closed
+
+
 def step(lid: str | None, st: dict, *, code: dict | None = None) -> None:
     """A step as it starts (a tool call, a thought), for the working card's Claude-Code-like list."""
     if not lid:
@@ -185,6 +204,8 @@ def step(lid: str | None, st: dict, *, code: dict | None = None) -> None:
     with _LOCK:
         r = _RUNS.get(lid)
         if r is not None:
+            if st.get("t") != "think":
+                _close_open_think(r)
             if code and st.get("id") and st["id"] not in r.get("_code_counted", set()):
                 r.setdefault("_code_pending", {})[st["id"]] = copy.deepcopy(code)
                 if st.get("secs") is not None:
@@ -195,13 +216,69 @@ def step(lid: str | None, st: dict, *, code: dict | None = None) -> None:
             _changed(r)
 
 
+def step_think_delta(lid: str | None, delta: str, *, call: str | None = None) -> None:
+    """Append streaming reasoning/thinking text across any model into the active think step."""
+    if not lid or not delta:
+        return
+    with _LOCK:
+        r = _RUNS.get(lid)
+        if r is None:
+            return
+        xs = r.setdefault("steps", [])
+        target = None
+        if call:
+            target = next((s for s in reversed(xs) if s.get("t") == "think" and s.get("id") == call), None)
+        elif xs and xs[-1].get("t") == "think" and xs[-1].get("secs") is None:
+            target = xs[-1]
+        if target is None:
+            target = {"t": "think", "text": "", "at": time.time(), **({"id": call} if call else {})}
+            xs.append(target)
+            del xs[:-MAX_STEPS]
+        updated = (target.get("text", "") + delta)[:4000]
+        if updated != target.get("text", ""):
+            target["text"] = updated
+            _changed(r)
+
+
+def step_think_done(lid: str | None, *, call: str | None = None, text: str | None = None) -> None:
+    """Finalize an active thinking step (or record a non-streamed thinking block without duplicating)."""
+    if not lid:
+        return
+    with _LOCK:
+        r = _RUNS.get(lid)
+        if r is None:
+            return
+        xs = r.setdefault("steps", [])
+        target = None
+        if call:
+            target = next((s for s in reversed(xs) if s.get("t") == "think" and s.get("id") == call), None)
+        if target is None:
+            target = next((s for s in reversed(xs) if s.get("t") == "think" and s.get("secs") is None), None)
+        clean = str(text or "").strip()[:4000]
+        if target is None and clean and xs and xs[-1].get("t") == "think":
+            prev = str(xs[-1].get("text") or "").strip()
+            if prev == clean or (prev and (clean.startswith(prev) or prev.startswith(clean))):
+                target = xs[-1]
+        if target is not None:
+            if clean and len(clean) >= len(target.get("text", "").strip()):
+                target["text"] = clean
+            if target.get("secs") is None:
+                target["secs"] = round(max(0.0, time.time() - float(target.get("at") or time.time())), 1)
+            _changed(r)
+        elif clean:
+            xs.append({"t": "think", "text": clean, "secs": 0, "at": time.time(), **({"id": call} if call else {})})
+            del xs[:-MAX_STEPS]
+            _changed(r)
+
+
 def file_change(lid: str | None, item: dict, *, completed: bool) -> str:
     """Update one Codex edit row as its start and result arrive."""
     from pga.agents.code_progress import file_change_stats
     changes = file_change_stats(item.get("changes"))
     title = ", ".join(changes["paths"])[:200]
     call = item.get("id")
-    row = {"t": "tool", "tool": "Edit", "id": call, "title": title}
+    diff = [changes["added"], changes["removed"]] if (changes["added"] or changes["removed"]) else None
+    row = {"t": "tool", "tool": "Edit", "id": call, "title": title, **({"diff": diff} if diff else {})}
     with _LOCK:
         run = _RUNS.get(lid)
         if run is None:
@@ -215,6 +292,8 @@ def file_change(lid: str | None, item: dict, *, completed: bool) -> str:
                 if title:
                     prior["title"] = title
                     run.setdefault("_code_pending", {})[call] = changes
+                if diff:
+                    prior["diff"] = diff
                 step_done(lid, call, error=error)
                 return prior["title"]
             row.update(secs=0, error=error)
@@ -269,21 +348,83 @@ def step_output(lid: str | None, call: str, delta: str) -> None:
                 _changed(r)
 
 
-def step_done(lid: str | None, call: str, *, error: bool = False, images: list[tuple[bytes, str]] | None = None) -> None:
-    """The tool call `call` came back: how long it took, whether it failed, its screenshots."""
+def codex_tool_step(lid: str | None, item: dict, *, completed: bool) -> None:
+    """Record tool calls from both Codex transports, including returned screen images."""
+    import base64
+
+    from pga.hub.steps import explicit_summary_of, title_of
+
+    call = str(item.get("id") or "")
     if not lid or not call:
         return
+    name = str(item.get("tool") or item.get("name") or "tool")
+    args = item.get("arguments")
+    server = item.get("server") or item.get("namespace")
+    with _LOCK:
+        run = _RUNS.get(lid)
+        if run is None:
+            return
+        row = next((st for st in reversed(run.get("steps", [])) if st.get("id") == call), None)
+        if row is None:
+            summary = explicit_summary_of(name, args)
+            step(lid, {"t": "tool", "id": call, "tool": name, "title": title_of(name, args),
+                       **({"server": server} if server else {}),
+                       **({"summary": summary} if summary else {})})
+        elif row.get("secs") is not None:
+            return
+    if not completed:
+        return
+    result = item.get("result") if isinstance(item.get("result"), dict) else {}
+    pics = []
+    for block in result.get("content") or item.get("contentItems") or []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "image":
+            mime = block.get("mimeType") or block.get("mime_type")
+            data = block.get("data")
+        elif block.get("type") == "inputImage":
+            url = block.get("imageUrl")
+            if not isinstance(url, str) or not url.startswith("data:image/"):
+                continue
+            header, _, data = url.partition(",")
+            if not header.endswith(";base64"):
+                continue
+            mime = header[5:-7]
+        else:
+            continue
+        if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif") or not isinstance(data, str):
+            continue
+        if not data or len(data) > 16 * 1024 * 1024:
+            continue
+        try:
+            pics.append((base64.b64decode(data, validate=True), mime))
+        except ValueError:
+            continue
+        if len(pics) == MAX_IMAGES:
+            break
+    error = item.get("error") or result.get("isError") or item.get("status") in ("failed", "declined")
+    step_done(lid, call, error=bool(error), images=pics)
+
+
+def step_done(lid: str | None, call: str, *, error: bool = False, exit_code: int | None = None,
+              images: list[tuple[bytes, str]] | None = None) -> None:
+    """The tool call `call` came back: how long it took, whether it failed, its exit code, its screenshots."""
+    if not lid or not call:
+        return
+    failed = bool(error or (exit_code is not None and exit_code != 0))
     with _LOCK:
         r = _RUNS.get(lid)
         if r is not None:
-            _complete_code(r, call, error)
+            _complete_code(r, call, failed)
         st = next((x for x in reversed((r or {}).get("steps") or []) if x.get("id") == call), None)
         if st is None:
             if r is not None:
                 _changed(r)
             return
         st["secs"] = round(time.time() - st["at"], 1)
-        if error:
+        if exit_code is not None:
+            st["exit_code"] = int(exit_code)
+        if failed:
             st["error"] = True
         pics = r.setdefault("_images", {})
         for img in images or []:
@@ -314,7 +455,10 @@ def finish(lid: str | None, ok: bool, text: str | None = None, error: str | None
         r = _RUNS.get(lid)
         _STOP.discard(lid)
         if r is not None:
+            _close_open_think(r)
             r["finished"], r["ok"], r["error"] = time.time(), ok, error
+            if ok and text and r.get("_manager_activity"):
+                r["_manager_answer"] = text
             if text and not r["text"].strip():
                 r["text"] = text[-MAX_TEXT:]
             _changed(r)
@@ -385,6 +529,13 @@ def translate_along(lid: str, translate) -> None:
     threading.Thread(target=work, daemon=True, name=f"pga-tr-{lid}").start()
 
 
+def stop_if_unresponsive(lid: str) -> bool:
+    """Claim a silent startup for failover unless the user already stopped it."""
+    with _LOCK:
+        state = check_start(lid)["state"]
+        return state in ("unknown", "queued") and lid not in _STOP and stop(lid)
+
+
 def check_start(lid: str) -> dict:
     """Observe once; silence never authorizes a duplicate execution."""
     with _LOCK:
@@ -417,7 +568,7 @@ def _manager_progress(row: dict) -> list[dict]:
             continue
         out.append({"type": kind, "text": str(step.get("title") or step.get("text") or "")[:4000],
                     **({"output": str(step["output"])[-4000:]} if step.get("output") else {}),
-                    **{k: step[k] for k in ("tool", "status", "secs", "error") if k in step}})
+                    **{k: step[k] for k in ("tool", "status", "secs", "error", "exit_code", "lines", "summary", "sandbox") if k in step}})
     # Live text is the adapter's public commentary/answer stream, separate from reasoning steps.
     if row.get("text"):
         out.append({"type": "commentary", "text": row["text"][-4000:]})
@@ -440,7 +591,9 @@ def manager_activity(user_id: str) -> list[dict]:
     with _LOCK:
         _prune()
         return [{**r["_manager_activity"], "status": "RUNNING" if r["finished"] is None else "SUCCEEDED" if r["ok"] else "FAILED",
-                 "answer": "", "error": r.get("error") or "", "agent": r["agent"], "start_check": r.get("start_check"),
+                 "answer": r.get("_manager_answer", ""),
+                 "answered_at": datetime.fromtimestamp(r["finished"], timezone.utc).isoformat() if r["ok"] and r["finished"] else None,
+                 "error": r.get("error") or "", "agent": r["agent"], "start_check": r.get("start_check"),
                  "model": (r.get("env") or {}).get("model") or r.get("model") or "",
                  "effort": (r.get("env") or {}).get("effort") or (r.get("env") or {}).get("reasoning_effort") or r.get("effort") or "",
                  "requested_effort": (r.get("_manager_activity") or {}).get("requested_effort") or "",
@@ -471,6 +624,11 @@ def _run_snapshot(run: dict, *, encode: bool) -> tuple[int, dict, str | None]:
         row = copy.deepcopy({**{k: v for k, v in run.items() if not k.startswith("_")},
                              "text": run["text"], "running": run["finished"] is None,
                              "revision": revision})
+        # Cached URLs keep their identity. Publish only references we can still serve.
+        if run.get("_images"):
+            for st in row.get("steps", []):
+                if "images" in st:
+                    st["images"] = [ref for ref in st["images"] if ref in run["_images"]]
         cached = (revision, row, None)
     if encode and cached[2] is None:
         cached = (cached[0], cached[1], json.dumps(cached[1], ensure_ascii=False, separators=(",", ":")))

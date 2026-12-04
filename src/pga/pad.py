@@ -33,9 +33,91 @@ def _meta(user_id: uuid.UUID) -> dict:
         return {}
 
 
+def _fence_open(line: str) -> tuple[str, int] | None:
+    if m := re.match(r"^ {0,3}(<{3,})[ \t]*$", line):
+        return ("<", len(m.group(1)))
+    if m := re.match(r"^ {0,3}(`{3,})[^`]*$", line):
+        return ("`", len(m.group(1)))
+    if m := re.match(r"^ {0,3}(~{3,}).*$", line):
+        return ("~", len(m.group(1)))
+    return None
+
+
+def _fence_close(line: str, fence: tuple[str, int]) -> bool:
+    ch, length = fence
+    if ch == "<":
+        m = re.match(r"^ {0,3}(>{3,})[ \t]*$", line)
+    elif ch == "`":
+        m = re.match(r"^ {0,3}(`{3,})[ \t]*$", line)
+    else:
+        m = re.match(r"^ {0,3}(~{3,})[ \t]*$", line)
+    return bool(m and len(m.group(1)) >= length)
+
+
+def unwrap_paste_fences(text: str) -> str:
+    """Remove matched <<< ... >>> paste-protection fences while keeping Markdown code fences intact."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    code_fence: tuple[str, int] | None = None
+    paste_len = 0
+    paste_open = ""
+    paste_buf: list[str] = []
+    for line in lines:
+        if paste_len:
+            if _fence_close(line, ("<", paste_len)):
+                out.extend(paste_buf)
+                paste_len = 0
+                paste_open = ""
+                paste_buf = []
+            else:
+                paste_buf.append(line)
+            continue
+        if code_fence:
+            out.append(line)
+            if _fence_close(line, code_fence):
+                code_fence = None
+            continue
+        opened = _fence_open(line)
+        if opened and opened[0] == "<":
+            paste_len = opened[1]
+            paste_open = line
+            paste_buf = []
+        else:
+            if opened:
+                code_fence = opened
+            out.append(line)
+    if paste_len:
+        out.append(paste_open)
+        out.extend(paste_buf)
+    return "\n".join(out)
+
+
 def ideas(text: str) -> list[str]:
-    """The ideas on the page: the paragraphs, a blank line (two Enters) between them."""
-    return [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+    """The ideas on the page: paragraphs separated by blank lines, keeping fenced blocks intact."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    buf: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in lines:
+        if fence:
+            buf.append(line)
+            if _fence_close(line, fence):
+                fence = None
+            continue
+        if not line.strip():
+            if buf:
+                item = unwrap_paste_fences("\n".join(buf)).strip()
+                if item:
+                    out.append(item)
+                buf = []
+            continue
+        buf.append(line)
+        fence = _fence_open(line)
+    if buf:
+        item = unwrap_paste_fences("\n".join(buf)).strip()
+        if item:
+            out.append(item)
+    return out
 
 
 def read(user_id: uuid.UUID) -> dict:

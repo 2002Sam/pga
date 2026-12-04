@@ -38,7 +38,7 @@ _slots = threading.BoundedSemaphore(3)
 
 def supported(key: str) -> bool:
     return bool(key) and key.startswith(("chat:", "run:", "agent:", "cat:", "imp:", "c:")) and not key.startswith(
-        ("chat:pm-", "chat:summary-", "chat:mt-"))
+        ("chat:pm-", "chat:summary-"))
 
 
 def state(user, key):

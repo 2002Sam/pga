@@ -20,7 +20,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
@@ -118,7 +118,7 @@ class Timeline:
 
     # -------------------------------------------------------------- what happened
     def items(self, user: User, since: datetime) -> list[Item]:
-        from pga.qa_pool import public_key
+        from pga.qa_pool import FEED_TITLE, is_feed, public_key
         archived = set((user.preferences or {}).get("archived_chats") or [])
         items: dict[str, Item] = {}
         aims = {a.id: a for a in self.s.scalars(select(Aim).where(Aim.user_id == user.id))}
@@ -155,7 +155,7 @@ class Timeline:
                     continue
                 it = items.get(key)
                 if it is None:
-                    title = ((user.preferences or {}).get("chat_titles") or {}).get(key) or " ".join((r.prompt or "").split())[:80]
+                    title = FEED_TITLE if is_feed(key) else (((user.preferences or {}).get("chat_titles") or {}).get(key) or " ".join((r.prompt or "").split())[:80])
                     it = items[key] = Item(key, "chat", title, agent=str(d.get("agent") or r.agent or ""),
                                            line=key, ref={"chat": key})
             it.times.append(r.started_at)
@@ -197,6 +197,33 @@ class Timeline:
             it.chars = max(mine, (c.message_count or 0) // 2 * 120) if c.message_count else mine   # the excerpt is cut: estimate the rest
             it.model = c.model or ""
         return list(items.values())
+
+    def history_index(self, user: User) -> list[dict]:
+        """One navigation row per conversation, including history outside the recent timeline."""
+        from pga import projectsort
+        prefs = user.preferences or {}
+        archived = set(prefs.get("archived_chats") or [])
+        titles = prefs.get("chat_titles") or {}
+        projects = projectsort.state(user)
+        rows = {}
+        for item in self.items(user, datetime.min.replace(tzinfo=timezone.utc)):
+            if item.key in archived:
+                continue
+            last = max((b for _, b, _ in item.spans), default=max(item.times))
+            rows[item.key] = {"item": item.key, "kind": item.kind, "title": item.title,
+                              "project": projectsort.project_of(projects, item.key, item.project),
+                              "last": last.isoformat(), "ref": item.ref, "line": item.line}
+        readings = select(AgentRun.id, AgentRun.started_at, AgentRun.data["title"].as_string()).where(
+            AgentRun.user_id == user.id, AgentRun.workflow == "reading")
+        for run_id, at, title in self.s.execute(readings):
+            key = f"chat:{run_id}"
+            if key not in archived and key not in rows:
+                rows[key] = {"item": key, "kind": "chat", "title": titles.get(key) or title or "阅读资料",
+                             "last": at.isoformat()}
+        for key, draft in (projects.get("drafts") or {}).items():
+            if key not in rows and key not in archived and not key.startswith(("chat:pm-", "chat:mt-")):
+                rows[key] = {"item": key, "kind": "chat", "title": titles.get(key, ""), "last": draft.get("at")}
+        return sorted(rows.values(), key=lambda row: row["last"] or "", reverse=True)
 
     def lines_of(self, user: User, items: list[Item]) -> dict[str, str]:
         """item key → line: rules, then what tidying decided, then what you decided."""

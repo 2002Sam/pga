@@ -8,7 +8,7 @@ function styleComposerSelects(root) {
       const text=select.selectedOptions[0]?.textContent||select.title||'选择';
       b.textContent=text;
       if(select.id==='chrefAdd'){b.innerHTML=CI.reference;b.classList.add('ctool');}
-      if(select.id==='chatEffort'){b.innerHTML=CI.effort;const label=document.createElement('span');label.textContent=text;b.append(label);b.classList.add('composer-effort');}
+      if(select.id==='chatEffort'){b.innerHTML=CI.effort;const label=document.createElement('span');label.textContent=text;b.append(label);b.classList.add('composer-effort');b.classList.toggle('on',!!select.value);}
       b.title=select.title;b.setAttribute('aria-label',select.id==='chatEffort'?`${select.title} · ${text}`:select.title||text);b.disabled=select.disabled;
     };
     update();select.after(b);select.addEventListener('change',update);

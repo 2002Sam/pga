@@ -19,7 +19,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("pga.i18n")
 
-_CJK = re.compile(r"[㐀-鿿]")
+_CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+_CODE_OR_URL = re.compile(r"```[\s\S]*?```|`[^`\n]+`|https?://\S+")
+_EN_WORD = re.compile(r"[A-Za-z]{2,}")
+_EN_PROSE = re.compile(r"[A-Za-z]{3,}")
 BATCH_ITEMS, BATCH_CHARS = 24, 9000
 NAMES = {"en": "English", "zh": "Simplified Chinese"}
 
@@ -29,11 +32,21 @@ def _key(text: str, lang: str) -> str:
 
 
 def needs(text: str, lang: str) -> bool:
-    """English pages need translating only what is written in Chinese (and the other way round)."""
+    """English pages translate Chinese pieces; Chinese translation translates English pieces only."""
     if not (text or "").strip():
         return False
-    has_cjk = bool(_CJK.search(text))
-    return has_cjk if lang == "en" else not has_cjk and lang == "zh" and bool(re.search(r"[A-Za-z]{3,}", text))
+    if lang == "en":
+        return bool(_CJK.search(text))
+    if lang != "zh":
+        return False
+    plain = _CODE_OR_URL.sub(" ", text)
+    if not _EN_PROSE.search(plain):
+        return False
+    cjk = len(_CJK.findall(plain))
+    if cjk == 0:
+        return True
+    words = len(_EN_WORD.findall(plain))
+    return words >= 8 and cjk / (cjk + words) < 0.12
 
 
 def translate_many(rt: "Runtime", texts: list[str], lang: str = "en") -> list[str]:

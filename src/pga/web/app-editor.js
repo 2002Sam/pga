@@ -190,6 +190,21 @@ async function fpReveal(entry, uid, key) {
   catch (err) { toast(err.message); }
   return false;
 }
+async function fpOpenSystem(entry, uid, key) {
+  const en = entry?.info ? entry : null;
+  const raw = en?.info || entry || {};
+  const info = raw.file ? { ...raw, ...raw.file } : raw;
+  const path = en?.path || info.path || info.source || "";
+  const user = en?.uid || uid || S.uid;
+  const conversation = en?.key || key || info.key || info.parent || "";
+  if (!path || !user) { toast(L("找不到文件位置", "File location is unavailable")); return false; }
+  try {
+    await api(`/v1/users/${user}/files/open`, { body: { path, key: conversation, reveal: false } });
+    return true;
+  }
+  catch (err) { toast(err.message); }
+  return false;
+}
 async function fpDownload(entry, uid, key) {
   const en = entry?.info ? entry : null;
   const raw = en?.info || entry || {};
@@ -218,6 +233,7 @@ async function fpDownload(entry, uid, key) {
 }
 window.fpDownload = fpDownload;
 window.fpReveal = fpReveal;
+window.fpOpenSystem = fpOpenSystem;
 function fpTab(id, html, title) {
   const panel = filePanel(), tab = document.createElement("div");
   tab.className = "fp-tab"; tab.dataset.id = id; tab.setAttribute("role", "tab"); tab.tabIndex = -1; tab.draggable = true; tab.title = title || "";
@@ -236,8 +252,13 @@ function selectFile(id) {
   panel.querySelector(".fp-path").innerHTML = entry.web ? `<span>${esc(entry.web)}</span>` :
     parts.map((p, i) => `<span class="${i === parts.length - 1 ? "last" : ""}">${esc(p)}</span>`).join(`<i>›</i>`);
   panel.querySelector(".fp-path").title = entry.web || entry.path;
-  panel.querySelector("[data-file-system]").textContent = entry.web ? L("在浏览器打开", "Open in browser")
-    : entry.info?.kind === 'video' ? L("用系统播放器打开", "Open in system player") : L("在系统应用中编辑", "Edit externally");
+  const sysBtn = panel.querySelector("[data-file-system]");
+  const quickSystem = !entry.web && (entry.info?.kind === "sheet" || /^(pdf|xlsx?|xlsm|ods|csv|tsv)$/i.test(entry.ext || ""));
+  sysBtn.textContent = entry.web ? L("在浏览器打开", "Open in browser")
+    : entry.info?.kind === 'video' ? L("用系统播放器打开", "Open in system player")
+    : quickSystem ? L("用系统默认程序打开 ↗", "Open externally ↗")
+    : L("在系统应用中编辑", "Edit externally");
+  sysBtn.title = quickSystem ? L("用系统默认程序打开", "Open with system default app") : "";
   panel.querySelector("[data-file-reveal]").hidden = !!entry.web;
   panel.querySelector("[data-file-download]").hidden = !!entry.web || !(entry.info?.download_url || entry.info?.file?.download_url);
   panel.querySelector("[data-file-system]").hidden = !entry.web && entry.info?.kind === "text" && !entry.info?.markdown && FP_LANG[entry.ext];
@@ -504,7 +525,7 @@ function fileFrame(url, title, loading, web = false) {
       l.append(text, retry, external); if (!l.parentNode) wrap.append(l);
     };
     const start = () => {
-      clearTimeout(timer); l.innerHTML = `<span class="spin"></span> ${esc(loading)}`;
+      clearTimeout(timer); l.innerHTML = `<img width="20" height="20" src="/icons/thinking-witch.webp?v=cutout-2" alt=""> ${esc(loading)}`;
       if (!l.parentNode) wrap.append(l);
       if (web) timer = setTimeout(failed, 15000);
     };
@@ -570,9 +591,9 @@ async function openPgaFile(path, key, uid = S.uid, origin = fpCaptureOrigin()) {
   // Conversation cards are frames: open in the surrounding PGA window rather than inside a tiny card.
   try { if (!window.PGA_FILE_PAGE && window.top !== window && typeof window.top.openPgaFile === "function") return window.top.openPgaFile(path, key, uid, origin); } catch {}
   const pdf = /\.pdf(?:[?#]|$)/i.test(path);
-  if (!window.PGA_FILE_PAGE && (origin?.key || key) && /\.(docx?|pptx?|odt|odp)(?:[?#]|$)/i.test(path) && typeof readingOpen === 'function')
+  if (!window.PGA_FILE_PAGE && (origin?.key || key) && (pdf || /\.(docx?|pptx?|odt|odp)(?:[?#]|$)/i.test(path)) && typeof readingOpen === 'function')
     return readingOpen(path, false, { ...origin, key: origin?.key || key }, uid);
-  if (!pdf && !window.PGA_FILE_PAGE && typeof stOpenFile === 'function' && S.view === 'stage') {
+  if (!window.PGA_FILE_PAGE && typeof stOpenFile === 'function' && S.view === 'stage') {
     try { return await stOpenFile(path, key, uid, false, origin); } catch (err) { toast(err.message); return; }
   }
   const panel = filePanel(), wasHidden = panel.hidden; fpDock(true);
@@ -626,7 +647,7 @@ async function openPgaFile(path, key, uid = S.uid, origin = fpCaptureOrigin()) {
     en.onSave = en.onReload = () => { const f = frame?.querySelector("iframe"); if (f) f.src = en.info.url + "?t=" + Date.now(); };
     if (info.sheet_editable) {
       fileModes(body, [{id:'cells',label:L('编辑表格','Edit cells'),make:(host)=>{
-        import('/ui/app-sheet-editor.js?v=20261117-inline-2').then(m=>m.mountSheetEditor(en,host,{api,toast,fpStatus,fpBanner})).catch(err=>{host.textContent='编辑器加载失败：'+err.message;});
+        import('/ui/app-sheet-editor.js?v=20261127-open-system').then(m=>m.mountSheetEditor(en,host,{api,toast,fpStatus,fpBanner})).catch(err=>{host.textContent='编辑器加载失败：'+err.message;});
       }},table], "", en);
     } else fileModes(body, info.text != null ? [table, source(false)] : [table], "", en);
   } else if (info.kind === "slides") {
@@ -649,14 +670,17 @@ async function openPgaUrl(url, uid = S.uid, readerOnly = false, origin = fpCaptu
   try { target = new URL(url); if (!/^https?:$/.test(target.protocol) || !target.hostname || target.username || target.password) throw Error(); }
   catch { toast(L('请输入有效的 http 或 https 网址', 'Enter a valid HTTP(S) URL')); return; }
   const path = fpWebPath(target), video = FP_WEB_VIDEO.test(path);
-  const pdf = fpWebPDF(target);
-  const otherDocument = fpWebDoc(target) && !pdf;
-  if (!window.PGA_FILE_PAGE && !video && (readerOnly || otherDocument) && origin?.key && typeof readingOpen === 'function') return readingOpen(url, true, origin, uid);
-  if (!window.PGA_FILE_PAGE && typeof stOpenFile === 'function' && S.view === 'stage' && otherDocument) {
-    try { return await stOpenFile(url, origin?.key, uid, true, origin); } catch (err) { toast(err.message); return; }
+  if (!window.PGA_FILE_PAGE) {
+    if (!origin?.key && S.view === 'stage' && typeof stAnchor === 'function') {
+      const key = stAnchor()?.key;
+      if (key) origin = {key};
+    }
+    if (!video && origin?.key && typeof readingOpen === 'function') return readingOpen(url, true, origin, uid);
+    if (S.view === 'stage' && typeof stOpenFile === 'function') {
+      try { return await stOpenFile(url, origin?.key, uid, true, origin); } catch (err) { toast(err.message); return; }
+    }
+    return window.open(target.href, '_blank', 'noopener');
   }
-  // Normal browsing shares one tab strip for local PDFs, remote PDFs and sites.
-  if (!window.PGA_FILE_PAGE && !readerOnly && typeof fpBrowserAvailable === 'function' && fpBrowserAvailable() && !otherDocument) return openPgaBrowser(target.href, uid, origin);
   const panel = filePanel(); fpDock(true);
   const id = "web:" + uid + ":" + url;
   if (FILE_PANEL.entries.has(id)) { if (origin) FILE_PANEL.entries.get(id).origin = origin; selectFile(id); return; }
@@ -664,7 +688,7 @@ async function openPgaUrl(url, uid = S.uid, readerOnly = false, origin = fpCaptu
   const en = { id, uid, origin, web: url, path: url, name: video ? path.split('/').pop() : host, readController: new AbortController() };
   en.tab = fpTab(id, `${fpIcon("", true)}<span class="fp-name">${esc(en.name)}</span>`, url);
   en.body = document.createElement("div"); en.body.className = "fileview";
-  en.body.innerHTML = `<div class="fileloading"><span class="spin"></span> ${L("正在打开网页…", "Opening the page…")}</div>`;
+  en.body.innerHTML = `<div class="fileloading"><img width="20" height="20" src="/icons/thinking-witch.webp?v=cutout-2" alt=""> ${L("正在打开网页…", "Opening the page…")}</div>`;
   panel.querySelector(".fileframes").append(en.body);
   FILE_PANEL.entries.set(id, en); selectFile(id);
   const body = en.body;

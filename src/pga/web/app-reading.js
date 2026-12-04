@@ -123,15 +123,34 @@ function readingPDFChrome(r, enabled) {
   r.compactPDF=enabled;
   r.root.classList.toggle('reading-full-pdf',enabled);
   const frame=window.frameElement;
+  const host=frame?.closest('.stnode');
+  host?.classList.toggle('st-pdf-reader',enabled);
   frame?.classList.toggle('reading-full-pdf',enabled);
   if(enabled){
     r.tools.prepend(r.translationBar);
-    r.controls.ontoggle=()=>frame?.classList.toggle('reading-options-open',r.controls.open);
-    r.controls.ontoggle();
+    if(host?.classList.contains('focus'))window.top.stPDFReaderZoom?.(frame,Math.max(1,r.zoom||1),true);
+    if(!frame && !r.standalonePin){
+      const head=document.querySelector('#chead');
+      r.standalonePin=readerButton(L('固定','Pin'),async()=>{
+        readingSave(r);await r.saveWork;
+        if(r.dead)return;
+        show('stage');
+        await pgStart();
+        if(S.view!=='stage')return;
+        const node=stOpen(r.info.key);
+        if(node?.screenPin && ST.pinLayerCollapsed)stPinLayerToggle(node);
+        else if(node && !node.screenPin)stPinToggle(node);
+      });
+      r.standalonePin.className='reading-stage-pin';
+      r.standalonePin.title = r.standalonePin.textContent + ' (Ctrl+K)';
+      r.standalonePin.setAttribute('aria-label', r.standalonePin.title);
+      stPinIcon(r.standalonePin, false);
+      r.standalonePin.setAttribute('aria-keyshortcuts','Control+K');
+      head.append(r.standalonePin);
+    }
   }else{
     if(frame)window.top.stPDFReaderZoom?.(frame,1,false);
-    r.controls.ontoggle=null;
-    frame?.classList.remove('reading-options-open');
+    r.standalonePin?.remove();r.standalonePin=null;
     r.readerBody.before(r.translationBar);
   }
 }
@@ -177,6 +196,9 @@ function readingRender(info) {
   }), readerButton('重新载入', () => readingLoad(r)));
   r.downloadButton=readerButton('下载原文件',()=>readingFileAction(r,'download'));
   r.revealButton=readerButton('在文件夹中显示',()=>readingFileAction(r,'reveal'));
+  r.openSystemButton=readerButton('↗',()=>readingFileAction(r,'open'),'reading-open-system');
+  r.openSystemButton.title='用系统默认程序打开';
+  r.openSystemButton.setAttribute('aria-label','用系统默认程序打开');
   tools.append(r.downloadButton,r.revealButton);readingFileActionsSync(r);
   r.markToggle=readerButton('✎ 标注笔：关',()=>{r.annotationMode=!r.annotationMode;r.markToggle.textContent=r.annotationMode?'✎ 标注笔：开':'✎ 标注笔：关';r.markToggle.setAttribute('aria-pressed',String(r.annotationMode));});
   r.markToggle.title='先开启标注笔，再选中段落并选择高亮或划线；Esc 退出';
@@ -228,12 +250,12 @@ function readingRender(info) {
     reload.setAttribute('aria-label', reload.title);
     translationBar.append(r.webBack, r.webForward, reload);
   }
-  r.service = readerServiceSelect(S.uid, () => { if (r.translationOn) readingRetry(r); });
+  r.service = readerServiceSelect(S.uid, () => readingChangeService(r));
   translationBar.append(r.translateButton);tools.append(language,r.service,r.progress); tools.append(r.sync);r.translations.append(r.rows); grid.append(r.original, r.translations);
   r.status = readerElement('div', 'reading-status'); r.status.setAttribute('role', 'status');
   r.history = readerElement('details', 'reading-history'); r.history.open = false;
   r.historyLabel = readerElement('summary', '', '本资料的问答'); r.log = readerElement('div', 'reading-log');
-  r.history.append(r.historyLabel, r.log); tools.append(r.status);r.readerBody=readerElement('div','reading-body');r.readerBody.append(grid);root.append(r.controls, translationBar, r.readerBody, r.history);
+  r.history.append(r.historyLabel, r.log); tools.append(r.status);r.readerBody=readerElement('div','reading-body');r.readerBody.append(grid);root.append(r.openSystemButton, r.controls, translationBar, r.readerBody, r.history);
   r.grid.addEventListener('pointerup', e => readingPDFMatch(r,e.target));
   r.grid.addEventListener('focusin', e => readingPDFMatch(r,e.target));
   r.grid.addEventListener('keyup', e => {if(e.key==='Shift')readingPDFMatch(r,window.getSelection()?.anchorNode?.parentElement);});
@@ -312,21 +334,31 @@ function readingHistory(r) {
 function readingFileActionsSync(r) {
   const kind=r.content?.kind,source=r.info.source||'';
   const file=!r.info.web||['file','document','slides','sheet','text','image','external'].includes(kind)||readingPDFSource(source)||/\.(docx?|rtf|odt|pptx?|odp|xlsx?|xlsm|ods|csv|tsv)(?:$|[?#])/i.test(source);
+  const quickOpen=readingPDFSource(source)||(!!r.pdf&&!r.slides)||kind==='sheet'||/\.(xlsx?|xlsm|ods)(?:$|[?#])/i.test(source);
   if(r.downloadButton)r.downloadButton.hidden=!file;
   if(r.revealButton)r.revealButton.hidden=!file;
+  if(r.openSystemButton)r.openSystemButton.hidden=!quickOpen;
+  r.root?.classList.toggle('reading-has-open-system',quickOpen);
 }
 async function readingFileAction(r,action) {
   if(r.dead||r.fileActionPending)return;
   r.fileActionPending=true;r.downloadButton.disabled=r.revealButton.disabled=true;
-  r.status.textContent=action==='download'?'正在准备原文件下载…':'正在定位原文件…';
+  if(r.openSystemButton)r.openSystemButton.disabled=true;
+  r.status.textContent=action==='download'?'正在准备原文件下载…':action==='open'?'正在用系统默认程序打开…':'正在定位原文件…';
   try {
     const info=await api(`/v1/users/${S.uid}/reading/${encodeURIComponent(r.info.key)}/file-actions`,{signal:r.controller.signal});
     if(r.dead)return;
-    const ok=action==='download'?await window.top.fpDownload(info,S.uid,r.info.key):await window.top.fpReveal(info,S.uid,r.info.key);
-    if(ok)r.status.textContent=action==='download'?'已请求下载原文件':r.info.web?'已在文件夹中显示下载的原文件':'已在文件夹中显示原文件';
+    const openExternal=window.top.fpOpenSystem||window.fpOpenSystem;
+    const ok=action==='download'?await window.top.fpDownload(info,S.uid,r.info.key)
+      :action==='open'?await openExternal(info,S.uid,r.info.key)
+      :await window.top.fpReveal(info,S.uid,r.info.key);
+    if(ok)r.status.textContent=action==='download'?'已请求下载原文件':action==='open'?'已用系统默认程序打开':r.info.web?'已在文件夹中显示下载的原文件':'已在文件夹中显示原文件';
     else r.status.textContent='文件操作未完成，请查看提示后重试';
   }catch(err){if(!r.dead)r.status.textContent='文件操作失败：'+err.message;}
-  finally{r.fileActionPending=false;r.downloadButton.disabled=r.revealButton.disabled=false;}
+  finally{
+    r.fileActionPending=false;r.downloadButton.disabled=r.revealButton.disabled=false;
+    if(r.openSystemButton)r.openSystemButton.disabled=false;
+  }
 }
 function readingPDFSource(source) {
   if (/\.pdf(?:$|[?#])/i.test(source)) return true;
@@ -411,6 +443,8 @@ function readingWeb(r, info) {
     frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups');frame.referrerPolicy='no-referrer';
     if (r.webBack) r.webBack.disabled = r.webForward.disabled = true;
     frame.addEventListener('load', () => {
+      // Key events stay in the original document, including after following a link.
+      frame.contentDocument?.defaultView.addEventListener('keydown', e => window.top.stPinKey?.(e, window.frameElement), true);
       if (!r.webBack || !frame.isConnected) return;
       try {
         frame.contentDocument?.addEventListener('click', e => {
@@ -447,7 +481,20 @@ function readingWeb(r, info) {
     r.status.textContent='正文逐段翻译；原站排版与交互请使用新版 PGA 桌面端。';
   }
 }
-function readingCacheKey(r,text){return r.target+'\n'+text;}
+function readingCacheKey(r,text){return (r.service?.value || 'GoogleWeb')+'\n'+r.target+'\n'+text;}
+function readingChangeService(r){
+  r.generation++;r.translateController?.abort();r.translateController=null;r.translationPaused=false;
+  if(r.native)window.top.readingNativeCommand?.(r.nativeId,'readClearTranslations');
+  for(const b of r.blocks){
+    if(b.sourceOnly)continue;
+    const cached=r.cache.get(readingCacheKey(r,b.text));
+    b.done=cached!==undefined;b.failed=false;b.error='';b.retry?.remove();b.retry=null;
+    b.output.textContent=cached??((r.inline||b.sourceNode||r.pdfOnPage||r.pdfParagraphs)?'':b.text);
+    delete b.output.dataset.pending;b.row.title='';
+  }
+  if(r.pdf&&!r.slides)for(const item of r.pdfCanvases?.values()||[])readingPDFPaintCopy(r,item.number);
+  readingPushTranslations(r);readingProgress(r);if(r.translationOn)readingTranslate(r);
+}
 function readingPushTranslations(r){
   if(!r.native||!r.inline||!r.translationOn)return;
   const blocks=r.blocks.filter(b=>b.done).map(b=>({id:b.id,source:b.text,text:b.output.textContent}));
@@ -526,6 +573,7 @@ function readingToggleTranslation(r){
   readingProgress(r);if(r.translationOn){readingPushTranslations(r);readingRetry(r);}
 }
 function readingRetry(r, block) {
+  r.translationPaused=false;
   for(const b of block?[block]:r.blocks.filter(b=>b.failed)) {
     b.failed=false;b.error='';b.retry?.remove();b.retry=null;
   }
@@ -541,7 +589,7 @@ function readingTranslationError(r,b,message) {
 }
 async function readingTranslate(r) {
   const fullPDF=r.pdf&&!r.slides;
-  if (r.dead || r.translateController || !r.translationOn || (!fullPDF && !readingInViewport(r))) return;
+  if (r.dead || r.translationPaused || r.translateController || !r.translationOn || (!fullPDF && !readingInViewport(r))) return;
   const bounds = (r.inline ? r.original : r.rows).getBoundingClientRect();
   if (!fullPDF && (bounds.height < 1 || document.hidden)) return;
   let chars=0;
@@ -576,7 +624,10 @@ async function readingTranslate(r) {
     }
     readingPushTranslations(r);
   } catch(err) {
-    if (!r.dead && gen===r.generation) batch.forEach(b => readingTranslationError(r,b,ctrl.signal.aborted?'翻译超时':err.message));
+    if (!r.dead && gen===r.generation) {
+      r.translationPaused=true;
+      batch.forEach(b => readingTranslationError(r,b,ctrl.signal.aborted?'翻译超时':err.message));
+    }
   } finally {
     clearTimeout(timeout);
     if (r.translateController===ctrl) {

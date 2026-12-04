@@ -7,6 +7,7 @@ content (Origin.EXTERNAL) that can raise tension but never change goals.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -65,7 +66,8 @@ RuntimeFactory = Callable[[Session], Runtime]
 
 
 VENDOR_ADAPTER = {"claude_code": "claude_local", "chatgpt": "codex_local", "codex": "codex_local", "hermes": "hermes_local",
-                  "workbuddy": "codebuddy_local", "codebuddy": "codebuddy_local", "gemini": "gemini_local"}
+                  "workbuddy": "codebuddy_local", "codebuddy": "codebuddy_local", "gemini": "gemini_local",
+                  "antigravity": "antigravity_local", "agy": "antigravity_local"}
 
 
 CONV_GAP = timedelta(hours=2)            # a pause longer than this starts a new conversation
@@ -182,18 +184,36 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
     def factory() -> sessionmaker[Session]:
         return session_factory or get_sessionmaker()
 
+    from pga.mesh.config import load_mesh_config
+    from pga.mesh.hub import MeshHub, router as mesh_router
+
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
-        with factory()() as s:
-            GlossaryService(s).seed()
-            s.commit()
-        yield
+    async def lifespan(app: FastAPI):
+        cfg = load_mesh_config()
+        hub = MeshHub(factory(), cfg) if cfg.enabled else None
+        import asyncio
+        app.state.mesh = hub
+        app.state.mesh_factory = factory()
+        app.state.mesh_setup_lock = asyncio.Lock()
+        try:
+            if hub:
+                await hub.start()
+            with factory()() as s:
+                from pga.manager_dispatch import recover_manager_tasks
+                recover_manager_tasks(s)
+                GlossaryService(s).seed()
+                s.commit()
+            yield
+        finally:
+            if app.state.mesh:
+                await app.state.mesh.close()
 
     app = FastAPI(title="Perpetual Generalist Agent", version="0.1.0", lifespan=lifespan,
                   description="Phase 1 core: translation gateway, responsibilities, tension, allocator, quota, audit.")
 
     from pga.filepreview import router as preview_router
     app.include_router(preview_router)
+    app.include_router(mesh_router)
 
     def get_rt() -> Iterator[Runtime]:
         session = factory()()
@@ -326,7 +346,7 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         """Which page the browser should be running: open pages compare it and refresh themselves when it changes."""
         fs = [WEB / "app.html", WEB / "app.css", WEB / "skins.css", WEB / "shell.js", WEB / "tree.js", *sorted(WEB.glob("app-*.js"))]
         sts = [f.stat() for f in fs if f.is_file()]
-        return {"ui": f"{int(max(x.st_mtime for x in sts))}-{sum(x.st_size for x in sts)}", "branch_copy": True, "branch_reply_titles": True, "branch_question_titles": True, "conversation_projects": True, "project_shared_context": True, "file_view": True, "knowledge_capture": True}
+        return {"ui": f"{int(max(x.st_mtime for x in sts))}-{sum(x.st_size for x in sts)}", "branch_copy": True, "branch_reply_titles": True, "branch_question_titles": True, "conversation_projects": True, "project_shared_context": True, "file_view": True, "knowledge_capture": True, "history_compaction": "model-summary-v2"}
 
     ICONS = Path(__file__).resolve().parent.parent / "web" / "icons"
 
@@ -345,6 +365,18 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                              "icons": [{"src": "/icons/icon-192.png?v=witch-cat-1", "sizes": "192x192", "type": "image/png"},
                                        {"src": "/icons/icon-512.png?v=witch-cat-1", "sizes": "512x512", "type": "image/png"}]},
                             media_type="application/manifest+json")
+
+    @app.get("/mobile/", include_in_schema=False)
+    @app.get("/mobile", include_in_schema=False)
+    def mobile_home() -> FileResponse:
+        """Small offline-capable companion for iPhone and other mobile browsers."""
+        return FileResponse(WEB / "mobile.html", media_type="text/html")
+
+    @app.get("/mobile/{name}", include_in_schema=False)
+    def mobile_assets(name: str) -> FileResponse:
+        if name not in {"mobile.js", "mobile.css", "mobile.webmanifest", "mobile-sw.js"}:
+            raise HTTPException(404, "no such mobile asset")
+        return FileResponse(WEB / name)
 
     # ---------------------------------------------------------------- health
 
@@ -643,12 +675,31 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
 
     @app.get("/v1/users/{user_id}/conversation-projects")
     def conversation_projects(user_id: uuid.UUID, rt: Runtime = Depends(get_rt)):
-        from pga import projectsort
-        st = projectsort.state(user_or_404(rt, user_id))
+        from pga import category_actions, projectsort, recycle
+        u = user_or_404(rt, user_id)
+        if not projectsort.state(u).get("empty_cleanup"):
+            u = rt.session.get(User, user_id, with_for_update=True, populate_existing=True)
+            category_actions.clean_empty(rt.session, u)
+        st = projectsort.state(u)
         merged = st.get("merged") or {}
-        return {"names": list(dict.fromkeys([merged.get(p, p) for p in st["list"]] + [projectsort.EVERYDAY])),
+        archived = set(recycle.archived(u))
+        groups = st.get("archived_groups", {})
+        return {"names": list(dict.fromkeys(merged.get(p, p) for p in st["list"] if p not in groups)),
+                "archived_groups": list(groups), "archived_keys": sorted(archived),
+                "deleted_keys": (u.preferences or {}).get("deleted_chat_keys", []),
                 "of": {k: merged.get(v, v) for k, v in st["of"].items()},
-                "drafts": {k: v for k, v in st.get("drafts", {}).items() if not k.startswith("chat:mt-")}}
+                "drafts": {k: v for k, v in st.get("drafts", {}).items() if not k.startswith("chat:mt-") and k not in archived}}
+
+    @app.post("/v1/users/{user_id}/conversation-actions")
+    def conversation_action(user_id: uuid.UUID, body: dict, rt: Runtime = Depends(get_rt)):
+        from pga import category_actions
+        user_or_404(rt, user_id)
+        u = rt.session.get(User, user_id, with_for_update=True, populate_existing=True)
+        try:
+            category_actions.apply(rt.session, u, body.get("action"), body.get("project"), body.get("key"))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True}
 
     @app.post("/v1/users/{user_id}/conversation-projects")
     def conversation_project_set(user_id: uuid.UUID, body: dict, rt: Runtime = Depends(get_rt)):
@@ -669,17 +720,19 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             # A category is not itself a filesystem workspace. Bind only an
             # unambiguous registered project, never guess a path from its name.
             from pga.projects import Projects
-            acc = access_for(u, "")
-            defaults = ((u.preferences or {}).get("agent_access") or {}).get("default") or {}
-            matches = [p for p in Projects(rt.session).list(u.id)
-                       if p.name.casefold() == st["of"][key].casefold() and os.path.isdir(p.path)]
+            from pga import project_context
             manager_created = body.get("manager") is True
-            if (manager_created or not acc["folder"]) and len(matches) == 1:
-                acc = {**acc, "folder": matches[0].path}
-                if not defaults:
-                    acc["access"] = "full" if matches[0].full_access else "read"
-            if manager_created:
-                acc = {**acc, "access": "full"}
+            manager = project_context.manager_key(u, st["of"][key]) if manager_created else ""
+            acc = access_for(u, manager)
+            prefs = (u.preferences or {}).get("agent_access") or {}
+            explicit_folder = ((prefs.get("keys") or {}).get(manager) or {}).get("folder") if manager_created else acc["folder"]
+            if not explicit_folder:
+                matches = [p for p in Projects(rt.session).list(u.id)
+                           if p.name.casefold() == st["of"][key].casefold() and os.path.isdir(p.path)]
+                if len(matches) == 1:
+                    acc = {**acc, "folder": matches[0].path}
+                    if not manager_created and not prefs.get("default"):
+                        acc["access"] = "full" if matches[0].full_access else "read"
             access_for(u, key, acc)
         return {"key": key, "project": st["of"][key], "created": create}
 
@@ -730,7 +783,14 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             if body.get("manager_only") is True:
                 # Opening a manager needs its stable conversation key; building the
                 # full graph and timeline overview can happen after its page appears.
-                project = project_context.project_name(u, project)
+                if body.get("create_category") is True:
+                    from pga import projectsort
+                    if not isinstance(body.get("project"), str):
+                        raise ValueError("Invalid conversation category")
+                    rt.session.refresh(u, with_for_update=True)
+                    project = projectsort.ensure_category(u, project.strip())
+                else:
+                    project = project_context.project_name(u, project)
                 manager = project_context.manager_key(u, project)
                 defaults = project_context.manager_defaults(u, project)
                 rt.session.commit()
@@ -749,6 +809,11 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             return project_context.search_page(rt, user_or_404(rt, user_id), project, q, page, page_size)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/v1/users/{user_id}/project-context/importable")
+    def project_context_importable(user_id: uuid.UUID, key: str = Query("", max_length=120), rt: Runtime = Depends(get_rt)):
+        from pga import project_context
+        return {"categories": project_context.importable(rt, user_or_404(rt, user_id), key)}
 
     @app.post("/v1/users/{user_id}/projects/sort")
     def projects_sort(user_id: uuid.UUID, again: bool = Query(False), rt: Runtime = Depends(get_rt)):
@@ -1050,6 +1115,14 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             raise HTTPException(404, "no such memo") from exc
         return {"ok": True}
 
+    @app.post("/v1/users/{user_id}/memo-suggest")
+    def memo_suggest(user_id: uuid.UUID, body: dict, rt: Runtime = Depends(get_rt)):
+        from pga import memos
+        query = str(body.get("query") or "")
+        open_keys = body.get("open_keys") if isinstance(body.get("open_keys"), list) else []
+        limit = body.get("limit", 6)
+        return memos.suggest(rt, user_or_404(rt, user_id), query, open_keys=open_keys, limit=limit)
+
     @app.post("/v1/users/{user_id}/memo-images")
     def memo_image_add(user_id: uuid.UUID, body: dict, rt: Runtime = Depends(get_rt)):
         from pga import memos
@@ -1066,6 +1139,67 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             return FileResponse(memos.image_path(user_or_404(rt, user_id).id, name))
         except FileNotFoundError as exc:
             raise HTTPException(404, "no such picture") from exc
+
+    # ---------------------------------------------------------------- 时间表 (pga.timetables)
+    @app.get("/v1/users/{user_id}/timetables")
+    def timetables_list(user_id: uuid.UUID, rt: Runtime = Depends(get_rt)):
+        from pga import timetables
+        return {"timetables": timetables.listing(user_or_404(rt, user_id).id)}
+
+    @app.post("/v1/users/{user_id}/timetables")
+    def timetables_new(user_id: uuid.UUID, body: dict | None = None, rt: Runtime = Depends(get_rt)):
+        from pga import timetables
+        b = body if isinstance(body, dict) else {}
+        try:
+            return timetables.create(
+                user_or_404(rt, user_id).id,
+                tid=b.get("id"),
+                title=b.get("title"),
+                date_str=b.get("date"),
+                ensure=bool(b.get("ensure")),
+            )
+        except timetables.TimetableConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/v1/users/{user_id}/timetables/{tid}")
+    def timetables_read(user_id: uuid.UUID, tid: str, rt: Runtime = Depends(get_rt)):
+        from pga import timetables
+        try:
+            return timetables.read(user_or_404(rt, user_id).id, tid)
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(404, "no such timetable") from exc
+
+    @app.put("/v1/users/{user_id}/timetables/{tid}")
+    def timetables_write(user_id: uuid.UUID, tid: str, body: dict, rt: Runtime = Depends(get_rt)):
+        from pga import timetables
+        if not isinstance(body, dict):
+            raise HTTPException(422, "object body required")
+        try:
+            return timetables.write(
+                user_or_404(rt, user_id).id,
+                tid,
+                title=body.get("title"),
+                date_str=body.get("date"),
+                blocks=body.get("blocks"),
+                rev=body.get("rev"),
+            )
+        except timetables.TimetableConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "no such timetable") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.delete("/v1/users/{user_id}/timetables/{tid}")
+    def timetables_delete(user_id: uuid.UUID, tid: str, rt: Runtime = Depends(get_rt)):
+        from pga import timetables
+        try:
+            timetables.delete(user_or_404(rt, user_id).id, tid)
+        except ValueError as exc:
+            raise HTTPException(404, "no such timetable") from exc
+        return {"ok": True}
 
     # ---------------------------------------------------------------- 页面 (pga.pages): saved states of the stage
     @app.get("/v1/users/{user_id}/pages")
@@ -2333,6 +2467,11 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             return {**rt.hub.background_sync(u), "linked": linked}
 
     # ---------------------------------------------------------------- 时间树: every conversation on one time axis (timeline.py)
+    @app.get("/v1/users/{user_id}/conversation-history")
+    def conversation_history(user_id: uuid.UUID, rt: Runtime = Depends(get_rt)):
+        from pga.timeline import Timeline
+        return Timeline(rt).history_index(user_or_404(rt, user_id))
+
     @app.get("/v1/users/{user_id}/timeline")
     def time_tree(user_id: uuid.UUID, days: int = Query(90, ge=1, le=730), rt: Runtime = Depends(get_rt)):
         from pga.timeline import Timeline
@@ -2670,7 +2809,7 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         except ValidationError as exc:
             raise HTTPException(422, "请检查内置翻译服务、语言和段落，每批最多 6 段、6000 字符") from exc
         # Older readers stored an Easydict preference. It did not opt the user into a paid cloud API.
-        if "engine" not in body and batch.service != "Local":
+        if "engine" not in body and "service" in body and batch.service not in ("Local", "GoogleWeb"):
             batch = batch.model_copy(update={"service": "Local"})
         try:
             return {"blocks": translate(rt, u, batch)}
@@ -2864,14 +3003,14 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
 
     # ---------------------------------------------------------------- model providers (Hermes-style models.yaml + .env)
 
-    def _models_view() -> dict:
+    def _models_view(*, quick: bool = False) -> dict:
         data = catalog.load()
         for pid, p in data["providers"].items():
             p.update(catalog.key_hint(p.get("key_env")))
             if isinstance(p.get("models"), dict):
                 p["models"] = list(p["models"].keys())
             if p.get("type") in catalog.HARNESS_TYPES:
-                p["pipeline"] = catalog.probe_harness(pid, p)
+                p["pipeline"] = catalog.probe_harness(pid, p, quick=quick)
         return {**data, "configured": catalog.CONFIG.exists(), "file": str(catalog.CONFIG),
                 "presets": catalog.PRESETS, "types": list(catalog.TYPES),
                 "harness_types": list(catalog.HARNESS_TYPES)}
@@ -2883,9 +3022,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             raise HTTPException(422, str(exc)) from exc
 
     @app.get("/v1/models")
-    def models_get():
+    def models_get(quick: bool = False):
         """The active provider, tier models and provider list. Keys are never returned, only whether one is set."""
-        return _models_view()
+        return _models_view(quick=quick)
 
     @app.put("/v1/models")
     def models_put(body: dict):
@@ -2933,6 +3072,76 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             return catalog.probe_harness(pid, p)
         finally:
             os.environ.pop("PGA_UNSAVED_TEST_KEY", None)
+
+    def _refresh_harness_link(lg: catalog.HarnessLogin) -> None:
+        if lg.status != "done" or getattr(lg, "_after", False):
+            return
+        lg._after = True
+        try:
+            from pga.agents import links, options as agent_options
+            harness = lg.provider.get("harness") if isinstance(lg.provider.get("harness"), dict) else {}
+            meta = catalog.HARNESS_TYPES.get(lg.ptype) or {}
+            agent_id = str(harness.get("agent_id") or meta.get("default_agent") or "").strip().lower()
+            if agent_id:
+                agent_options._CACHE.pop(agent_id, None)
+            if links.KEEPER and agent_id:
+                links.KEEPER[0].check(agent_id)
+        except Exception:  # noqa: BLE001 - best-effort immediate link refresh
+            pass
+
+    @app.post("/v1/models/pipeline/login", status_code=201)
+    def models_pipeline_login(body: dict):
+        """Start official CLI browser OAuth login (Gemini CLI / Claude Code CLI) and return the verification URL."""
+        pid, p = _provider_from(body)
+        open_browser = body.get("open_browser", True) is not False
+        force = bool(body.get("force", False))
+        try:
+            lg = _models_call(catalog.start_harness_login, pid, p, open_browser=open_browser, force=force)
+            _refresh_harness_link(lg)
+            return lg.view(include_probe=(lg.status == "done"))
+        finally:
+            os.environ.pop("PGA_UNSAVED_TEST_KEY", None)
+
+    @app.get("/v1/models/pipeline/login/{lid}")
+    def models_pipeline_login_status(lid: str):
+        lg = catalog.get_harness_login(lid)
+        if lg is None:
+            raise HTTPException(404, "no such browser login session")
+        _refresh_harness_link(lg)
+        return lg.view(include_probe=(lg.status == "done"))
+
+    @app.post("/v1/models/pipeline/login/{lid}/code")
+    def models_pipeline_login_code(lid: str, body: dict):
+        """Submit the OAuth authorization code / redirect URL for CLIs that require terminal code paste (`agy acp --login`)."""
+        lg = _models_call(catalog.submit_harness_login_code, lid, str((body or {}).get("code") or ""))
+        if lg is None:
+            raise HTTPException(404, "no such browser login session")
+        _refresh_harness_link(lg)
+        return lg.view(include_probe=(lg.status == "done"))
+
+    @app.delete("/v1/models/pipeline/login/{lid}")
+    def models_pipeline_login_cancel(lid: str):
+        lg = catalog.cancel_harness_login(lid)
+        if lg is None:
+            raise HTTPException(404, "no such browser login session")
+        return lg.view()
+
+    @app.post("/v1/models/pipeline/install", status_code=201)
+    def models_pipeline_install(body: dict):
+        """Run the allowlisted official CLI installer for a Harness provider in the background."""
+        pid, p = _provider_from(body)
+        try:
+            inst = _models_call(catalog.start_harness_install, pid, p)
+            return inst.view(include_probe=(inst.status == "done"))
+        finally:
+            os.environ.pop("PGA_UNSAVED_TEST_KEY", None)
+
+    @app.get("/v1/models/pipeline/install/{iid}")
+    def models_pipeline_install_status(iid: str):
+        inst = catalog.get_harness_install(iid)
+        if inst is None:
+            raise HTTPException(404, "no such install job")
+        return inst.view(include_probe=(inst.status == "done"))
 
     @app.post("/v1/models/pipeline/sync")
     def models_pipeline_sync(body: dict):
@@ -3029,6 +3238,42 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         except ap.PoolError as exc:
             raise HTTPException(422, str(exc)) from exc
         return _pool_view(rt)
+
+    @app.get("/v1/agents/fast")
+    def agents_fast_get(rt: Runtime = Depends(get_rt)):
+        """Configured fast-tier (快速档位) targets and available agents for free control."""
+        from pga.agents import pool as ap
+        p = ap.AgentPool(rt)
+        cfg = p.cfg
+        status = p.status()
+        return {
+            "targets": ap.fast_targets(cfg),
+            "agents": [
+                {
+                    "name": n,
+                    "role": a.get("role", ""),
+                    "adapter": a.get("adapter", ""),
+                    "enabled": a.get("enabled", True) is not False,
+                    "available": bool((status.get(n) or {}).get("available", True)),
+                }
+                for n, a in cfg["agents"].items()
+            ],
+        }
+
+    @app.put("/v1/agents/fast")
+    def agents_fast_put(body: dict, rt: Runtime = Depends(get_rt)):
+        """Update the ordered list of fast-tier models in agents.yaml."""
+        from pga.agents import pool as ap
+        cfg = ap.load()
+        targets = body.get("targets") if isinstance(body, dict) else None
+        if not isinstance(targets, list):
+            raise HTTPException(422, "targets must be a list")
+        cfg["routing"]["fast"] = {"targets": targets}
+        try:
+            saved = ap.save(cfg)
+        except ap.PoolError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True, "targets": ap.fast_targets(saved)}
 
     @app.get("/v1/agents/avatars")
     def agents_avatars(rt: Runtime = Depends(get_rt)):
@@ -3359,6 +3604,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         del data["agents"][name]
         for c in (data["routing"].get("categories") or {}).values():
             c["prefer"] = [n for n in c.get("prefer") or [] if n != name]
+        fast_cfg = data["routing"].get("fast")
+        if isinstance(fast_cfg, dict) and isinstance(fast_cfg.get("targets"), list):
+            fast_cfg["targets"] = [t for t in fast_cfg["targets"] if isinstance(t, dict) and t.get("agent") != name]
         for w in data["workflows"].values():
             for k in ("agents", "members", "workers"):
                 if isinstance(w.get(k), list):
@@ -3373,20 +3621,28 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         return _pool_view(rt)
 
     @app.get("/v1/agents/live/{lid}/image/{n}")
-    def agents_live_image(lid: str, n: int):
+    async def agents_live_image(lid: str, n: int):
         """A screenshot a running answer took (the latest few are kept while it works)."""
         from pga.agents import live
+        hub = getattr(app.state, "mesh", None)
+        if hub and "~" in lid:
+            res = await hub.forward(lid, "GET", "/v1/agents/live/{lid}/image/" + str(n))
+            return Response(res.content, media_type=res.headers["content-type"])
         img = live.image(lid, n)
         if img is None or not re.fullmatch(r"image/(png|jpeg|gif|webp)", img[1]):
             raise HTTPException(404, "image not found")
         return Response(content=img[0], media_type=img[1], headers={"Cache-Control": "private, max-age=3600"})
 
     @app.post("/v1/users/{uid}/agents/live/{lid}/steer")
-    def agents_steer(uid: uuid.UUID, lid: str, body: dict):
+    async def agents_steer(uid: uuid.UUID, lid: str, body: dict):
         from pga.agents import live
         key, mid, text = body.get("conversation"), body.get("message_id"), body.get("text")
         if not all(isinstance(x, str) and x.strip() for x in (key, mid, text)) or len(key) > 80 or len(mid) > 100 or len(text) > 50000:
             raise HTTPException(422, "需要对话、消息编号和不超过 50000 字的补充文本")
+        hub = getattr(app.state, "mesh", None)
+        if hub and "~" in lid:
+            path = f"/v1/users/{uid}/agents/live/{{lid}}/steer"
+            return (await hub.forward(lid, "POST", path, body)).json()
         try:
             return live.steer(lid, f"{uid}:{key}", mid, text)
         except live.SteerRejected as exc:
@@ -3396,6 +3652,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
     async def agents_stop(lid: str):
         """Stop an answer while it is being written: the agent is interrupted, what it said so far is kept."""
         from pga.agents import live
+        hub = getattr(app.state, "mesh", None)
+        if hub and "~" in lid:
+            return (await hub.forward(lid, "POST", "/v1/agents/live/{lid}/stop")).json()
         if not live.stop(lid):
             return {"stopping": None, "running": False, "id": lid}
         return {"stopping": lid}
@@ -3448,12 +3707,17 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             raise HTTPException(422, "effort must be a value up to 40 characters")
         model, effort = model.strip() if isinstance(model, str) else None, effort.strip() if isinstance(effort, str) else None
         model, effort = model or None, effort or None
-        supports_model = ad.type in {"codex_local", "claude_local", "codebuddy_local", "gemini_local", "llm"}
-        supports_effort = ad.type in {"codex_local", "claude_local", "codebuddy_local"}
+        supports_model = ad.type in {"codex_local", "claude_local", "codebuddy_local", "gemini_local", "antigravity_local", "dsh_acp", "llm"}
+        supports_effort = ad.type in {"codex_local", "claude_local", "codebuddy_local", "antigravity_local", "dsh_acp", "llm", "hermes_local"}
         if model and not supports_model:
             raise HTTPException(422, f"{name} does not accept a model override")
         if effort and not supports_effort:
             raise HTTPException(422, f"{name} does not accept a reasoning effort override")
+        if effort and ad.type in ("dsh_acp", "llm"):
+            available = agent_options(name, rt)
+            selected = next((m for m in available["models"] if m["id"] == (model or available["default_model"])), None)
+            if not selected or effort not in [level["id"] for level in selected["efforts"]]:
+                raise HTTPException(422, "所选模型不支持这个思考强度")
         raw_timeout = body.get("timeout_s", 25)
         if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) or not math.isfinite(raw_timeout):
             raise HTTPException(422, "timeout_s must be a finite number")
@@ -3491,9 +3755,12 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                 probe_provider = _agent_test_provider(ad.rt.router.provider, max(0.1, deadline - time.monotonic()))
                 worker_adapter = ap.LLM(name, cfg, SimpleNamespace(
                     router=SimpleNamespace(provider=probe_provider)))
+            # Hermes needs a second iteration to finalize even a tool-free answer.
+            probe_turns = 2 if ad.type == "hermes_local" else 1
             task = AgentTask(prompt=task_prompt, kind="general", permissions="read_only", workspace=None,
-                             timeout_s=remaining, max_turns=1,
-                             meta={**({"model": model} if model else {}), **({"effort": effort} if effort else {})})
+                             timeout_s=remaining, max_turns=probe_turns,
+                             meta={**({"model": model, "lock_model": True} if model else {}),
+                                   **({"effort": effort, "lock_effort": True} if effort else {})})
             result_box: dict[str, Any] = {}
 
             def execute_test() -> None:
@@ -3573,26 +3840,49 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
     async def agents_live_stream(socket: WebSocket):
         import asyncio
         from pga.agents import live
+        hub = getattr(app.state, "mesh", None)
         use_delta = socket.query_params.get("delta") == "1"
+        previous_mesh = None
+        previous_remote = {}
         await socket.accept()
         previous_payload, previous_revisions, heartbeat = None, None, 0
         try:
             while True:
+                if hub and socket.query_params.get("mesh") == "1" and previous_mesh != hub.revision:
+                    previous_mesh = hub.revision
+                    await socket.send_json({"type": "mesh_revision", "revision": previous_mesh})
                 if use_delta:
+                    remote = {row["id"]: row for row in hub.live_rows()} if hub else {}
                     if previous_revisions is None:
                         payload, revisions = live.snapshot_full_delta()
+                        if remote:
+                            # Append to the encoded local array without decoding all local traces.
+                            peers = json.dumps(list(remote.values()), ensure_ascii=False)
+                            payload = payload[:-1] + ("," if revisions else "") + peers[1:]
                         has_changes = True
                     else:
+                        # MeshHub replaces peer snapshots atomically. Row equality also
+                        # detects updates from peers that do not send revision numbers.
+                        if remote != previous_remote:
+                            changed = [row for lid, row in remote.items() if row != previous_remote.get(lid)]
+                            removed = sorted(previous_remote.keys() - remote.keys())
+                            await socket.send_json({"type": "live_delta", "runs": changed, "removed": removed})
+                            heartbeat = asyncio.get_running_loop().time()
                         revisions = live.snapshot_revisions()
                         has_changes = revisions != previous_revisions
                         if has_changes:
                             payload, revisions = live.snapshot_delta_payload(previous_revisions)
                         else:
                             payload = '{"type":"live_delta","runs":[],"removed":[]}'
+                    previous_remote = remote
                 else:
                     # Both rows and encoded JSON are shared with other stream clients.
                     # Elapsed time is rendered locally by clients and omitted on the wire.
                     payload = live.snapshot_payload()
+                    if hub:
+                        remote = hub.live_rows()
+                        if remote:
+                            payload = json.dumps(json.loads(payload) + remote, ensure_ascii=False)
                     has_changes = payload != previous_payload
                 now = asyncio.get_running_loop().time()
                 if has_changes or now - heartbeat >= 10:
@@ -3616,7 +3906,8 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
     def agents_live():
         """Agents working right now (and just finished): what each has said so far — the constellation polls this."""
         from pga.agents import live
-        return live.snapshot()
+        hub = getattr(app.state, "mesh", None)
+        return live.snapshot() + (hub.live_rows() if hub else [])
 
     @app.get("/v1/agents/route")
     def agents_route(text: str = "", category: str | None = None, rt: Runtime = Depends(get_rt)):
@@ -3624,6 +3915,16 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         from pga.agents.routing import AgentRouter, classify
         cat, why = (category, "指定的类别") if category else classify(text)
         return {"category": cat, "why": why, "ranking": AgentRouter(rt).rank(cat)}
+
+    @app.get("/v1/agents/{name}/account-quota")
+    def agent_account_quota(name: str, rt: Runtime = Depends(get_rt)):
+        from pga.agents.pool import AgentPool
+        from pga.agents.quota import antigravity_account
+        pool = AgentPool(rt)
+        adapter = pool.adapters.get(name)
+        if not adapter or adapter.type != "antigravity_local" or not pool.cfg["agents"][name].get("enabled", True):
+            raise HTTPException(404, "Account quota is unavailable for this agent")
+        return antigravity_account(name, adapter).as_dict()
 
     # ---------------------------------------------------------------- what an agent may do in your conversations
     # Per conversation (the button by the composer) and a default for new ones: the access level (read: read and search;
@@ -3642,21 +3943,32 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             folder = os.path.abspath(os.path.expanduser(folder))
             if not os.path.isdir(folder):
                 raise HTTPException(422, f"no such folder: {folder}")
-        return {"access": a, "folder": folder, "mcp": bool(d.get("mcp"))}
+        raw_imports = d.get("imports")
+        imports: list[str] = []
+        if isinstance(raw_imports, list):
+            for x in raw_imports:
+                s = str(x or "").strip()[:120]
+                if s and s not in imports:
+                    imports.append(s)
+                if len(imports) >= 12:
+                    break
+        return {"access": a, "folder": folder, "mcp": bool(d.get("mcp")), "imports": imports}
 
     def access_for(u, key: str, body: dict | None = None) -> dict:
         """What applies to this conversation: what you just sent with the message (and it is kept for the
         conversation), what you set for it before, or your default."""
         # Split lanes are implementation details of one visible conversation.
         # Resolve their permissions live, rather than retaining creation-time copies.
-        key = access_key(u, qa_pool.public_key(key))
+        key = access_key(u, key)
         prefs = dict((u.preferences or {}).get("agent_access") or {})
         if body is not None and "access" in body:
             got = _access_clean(body)
+            if remote := effective_access(u, key).get("remote_workspace"):
+                got["remote_workspace"] = remote
             if key and (prefs.get("keys") or {}).get(key) != got:
                 keys = dict(prefs.get("keys") or {})
                 keys[key[:120]] = got
-                prefs["keys"] = dict(list(keys.items())[-500:])
+                prefs["keys"] = keys
                 u.preferences = {**(u.preferences or {}), "agent_access": prefs}
             return got
         return effective_access(u, key)
@@ -3668,6 +3980,12 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         prefs = (u.preferences or {}).get("agent_access") or {}
         dflt = {**ACCESS_DEFAULT, **(prefs.get("default") or {})}
         current = access_for(u, key)
+        from pga import project_context
+        if project_context.is_manager(key) and not ((prefs.get("keys") or {}).get(key) or {}).get("folder"):
+            from pga.manager_dispatch import workspace
+            category_folder = workspace(rt, u, project_context.category(u, key) or "").get("folder")
+            if category_folder:
+                current = {**current, "folder": category_folder}
         folder = current.get("folder") or ""
         if key and not folder:
             from pga.chats import runs_of
@@ -3687,15 +4005,38 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         """Set it for one conversation (`key`), or as the default for new ones (`as_default`)."""
         u = user_or_404(rt, user_id)
         got = _access_clean(body)
+        rt.session.refresh(u, with_for_update=True)
         prefs = dict((u.preferences or {}).get("agent_access") or {})
+        key = str(body.get("key") or "")
+        remote = body.get("remote_workspace", effective_access(u, key).get("remote_workspace"))
+        if remote:
+            import re
+            if (not isinstance(remote, dict) or not isinstance(remote.get("peer"), str)
+                    or not re.fullmatch(r"[0-9a-f]{32}", remote["peer"])
+                    or not isinstance(remote.get("path"), str) or not remote["path"].startswith("/")
+                    or len(remote["path"]) > 1000 or "\x00" in remote["path"]):
+                raise HTTPException(422, "无效的远程目录")
+            if not key or body.get("as_default"):
+                raise HTTPException(422, "请为单条对话选择远程目录")
+            got.update(folder="", remote_workspace={"peer": remote["peer"], "path": remote["path"],
+                       "name": str(remote.get("name") or remote["peer"])[:120]})
         if body.get("as_default"):
             prefs["default"] = got
         if body.get("key"):
             keys = dict(prefs.get("keys") or {})
-            keys[str(body["key"])[:120]] = got
-            prefs["keys"] = dict(list(keys.items())[-500:])
+            keys[access_key(u, str(body["key"]))] = got
+            prefs["keys"] = keys
         u.preferences = {**(u.preferences or {}), "agent_access": prefs}
+        rt.session.commit()
         return got
+
+    @app.post("/v1/users/{user_id}/approvals/{node}~{approval_id}")
+    async def approve_mesh_tool(user_id: uuid.UUID, node: str, approval_id: str, body: dict):
+        hub = getattr(app.state, "mesh", None)
+        if not hub:
+            raise HTTPException(404)
+        path = f"/v1/users/{user_id}/approvals/{{lid}}"
+        return (await hub.forward(f"{node}~{approval_id}", "POST", path, body)).json()
 
     @app.post("/v1/users/{user_id}/approvals/{approval_id}")
     def approve_tool(user_id: uuid.UUID, approval_id: str, body: dict, rt: Runtime = Depends(get_rt)):
@@ -3721,14 +4062,18 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                 rt.session.refresh(u, with_for_update=True)
                 access = {**access_for(u, key), "access": "full"}
                 access_for(u, key, access)
-                rt.session.commit()  # persist before releasing the waiting tool
+                approvals.answer(approval_id, user_id, decision, persist=rt.session.commit)
+            except KeyError:
+                rt.session.rollback()
+                raise HTTPException(409, "Approval expired; retry the operation")
             except OperationalError as exc:
                 rt.session.rollback()
                 raise HTTPException(503, "权限保存暂时被其他任务占用，尚未批准操作。请重试，或先点‘允许这次’继续当前操作。") from exc
-        try:
-            approvals.answer(approval_id, user_id, decision)
-        except KeyError:
-            raise HTTPException(409, "Approval expired; retry the operation")
+        else:
+            try:
+                approvals.answer(approval_id, user_id, decision)
+            except KeyError:
+                raise HTTPException(409, "Approval expired; retry the operation")
         return {"ok": True, "key": key, "access": access}
 
     @app.post("/v1/users/{user_id}/agents/ask")
@@ -3746,7 +4091,7 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         if qa_pool.worker_prefix(manager_key):
             name = project_context.category(u, manager_key)
             if not name:
-                raise HTTPException(404, "找不到这个问答汇总")
+                raise HTTPException(404, "找不到这个对话总集")
             return manager_submit(user_id, {**body, "conversation": project_context.manager_key(u, name), "source_feed": manager_key}, rt)
         context, project = None, None
         if body.get("project_id"):                          # your project, whichever agent works in it
@@ -3792,11 +4137,11 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                 project_context.hold(u, ckey, want)
                 rt.session.commit()
             scope = project_context.scope_of(u, ckey)
-            if scope and body.get("history_from"):                 # the context of a conversation it continues: only one of the same category
+            if body.get("history_from"):                          # same-chat replies also work outside managed categories
                 src = str(body["history_from"])[:120]
-                if project_context.category(u, src) == scope:
+                if src == ckey or (scope and project_context.category(u, src) == scope):
                     from pga.chats import history as chat_history
-                    body["history"] = [{"role": h.get("role"), "text": str(h.get("text") or "")[:4000]} for h in chat_history(rt, u, src)[-12:]]
+                    body["history"] = chat_history(rt, u, src)
             from pga import projectsort
             pst = projectsort.state(u)
             if ckey in pst.get("drafts", {}):
@@ -3808,7 +4153,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             bounded = branch is not None
             if qa_pool.summary_of(ckey):
                 # Only server-owned turns of this worker, even when a client sent feed history.
-                body["history"] = chat_history(rt, u, ckey)
+                own_history = chat_history(rt, u, ckey)
+                if own_history or not body.get("history_from") or body.get("history_from") == ckey:
+                    body["history"] = own_history
             if bounded:
                 body["history"] = chat_history(rt, u, ckey)
             replay_run = None
@@ -3835,7 +4182,8 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                     body["images"].append({"data": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")})
             from pga.conversation_clipboard import context as clipboard_context
             try:
-                copied = clipboard_context(u.id, text, chat_history(rt, u, ckey) if ckey else [])
+                stored_history = chat_history(rt, u, ckey) if ckey else []
+                copied = clipboard_context(u.id, text, stored_history)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             if copied:
@@ -3849,18 +4197,28 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             if wired and not bounded:                              # pinned history cannot be widened by stage context
                 from pga.agent.common import fence
                 context = ((context or "") + "\n\n" + fence("context_wired_in_by_the_user", wired, 40000, note="notes, skills, documents, files and other conversations the user put in front of this conversation")).strip()
-            shared = project_context.build(rt, u, ckey, text, force=bool(scope))
+            # Branch history includes its parent's turns. Only the branch's own turns
+            # determine whether this is its opening request.
+            opening = not stored_history
+            if bounded and stored_history:
+                from pga.chats import runs_of
+                opening = not runs_of(rt, u.id, ckey)
+            shared = project_context.build(rt, u, ckey, text, force=bool(scope),
+                                           predecessor=str(body.get("history_from") or "")[:120]) if opening else {}
+            category_name = shared.get("project") if opening else project_context.category(u, ckey)
+            if not opening and category_name == projectsort.EVERYDAY and not (scope or bounded or project_context.is_manager(ckey)):
+                if not project_context.settings(u, category_name)["enabled"]:
+                    category_name = None
             if scope:                                              # what it may draw on: this category, the web, and you
                 context = ((context or "") + "\n\n" + project_context.SCOPE_NOTE.format(name=scope)).strip()
-            # Include this in the per-message tail: resumed native agents also receive updates.
-            if shared["text"]:
+            if shared.get("text"):
                 tail = "\n\n".join(x for x in [tail, shared["text"]] if x)
-            if project_context.is_manager(ckey) and project_context.category(u, ckey):   # a category's manager: the map, fresh each turn
+            if opening and project_context.is_manager(ckey) and category_name:
                 tail = "\n\n".join(x for x in [project_context.brief(rt, u, project_context.category(u, ckey)), tail] if x)
             from pga.worldtree import WorldTree, chat_node
             wn = (chat_node(u, ckey) if ckey else None) or (str(body.get("world")) if body.get("world") else None)
             wt, node = WorldTree(rt), None
-            if wn and not shared["project"] and not bounded and not scope:
+            if wn and not category_name and not bounded and not scope:
                 try:
                     node = wt.get(u, uuid.UUID(wn))
                 except ValueError:
@@ -3869,29 +4227,51 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                     context = ((context or "") + "\n\n" + wt.context(node)).strip()
                     rel = wt.related(node, text)
                     tail = "\n\n".join(x for x in [tail, rel] if x) or None
-            if node is None and text.strip() and not shared["project"] and not bounded and not scope: # not in the world tree yet: associations from all of it (pga.associate)
+            if node is None and text.strip() and not category_name and not bounded and not scope: # not in the world tree yet: associations from all of it (pga.associate)
                 from pga.associate import block as assoc_block
                 try:
                     rel, wt.last_related = assoc_block(rt, u.id, text)
                 except Exception:  # noqa: BLE001 - a bonus; the answer goes ahead without it
                     rel = ""
                 tail = "\n\n".join(x for x in [tail, rel] if x) or None
-            earlier = None
-            if bounded:
-                from pga.fold import fold_turns
-                earlier = fold_turns(body["history"], [], text, recent=6) or None
-            elif ckey.startswith("chat:"):                         # older turns than the composer sends: folded by topic (pga.fold)
-                from pga.fold import earlier as fold_earlier
-                try:
-                    hist_users = sum(1 for h in body.get("history") or [] if isinstance(h, dict) and h.get("role") == "user")
-                    earlier = fold_earlier(rt, u, ckey, text, recent=hist_users) or None
-                except Exception:  # noqa: BLE001 - without it the agent still has the recent turns
-                    earlier = None
+            if ckey.startswith("chat:") and not (bounded or body.get("history_from") or qa_pool.summary_of(ckey)):
+                supplied = body["history"] if isinstance(body.get("history"), list) else []
+                # The UI normally sends only the tail. Use the authoritative full
+                # transcript when it matches; preserve deliberately supplied context.
+                if not supplied or (len(supplied) <= len(stored_history) and all(
+                    isinstance(a, dict) and (a.get("role") == "user") == (b.get("role") == "user")
+                    and a.get("text") == b.get("text") for a, b in zip(supplied, stored_history[-len(supplied):])
+                )):
+                    body["history"] = stored_history
+                elif stored_history:
+                    # The client edited or translated its tail. Keep that tail and
+                    # give the summarizer the original messages preceding it.
+                    count = sum(1 for row in supplied if isinstance(row, dict) and row.get("role") == "user")
+                    boundary = len(stored_history)
+                    if count:
+                        starts = [i for i, row in enumerate(stored_history) if row.get("role") == "user"]
+                        boundary = starts[-count] if count <= len(starts) else 0
+                    body["history"] = stored_history[:boundary] + supplied
             from pga.segments import used_in_ask
             used = used_in_ask(wt, node, getattr(wt, "last_related", []), [str(x) for x in body.get("refs") or []], rt, u)
             acc = access_for(u, ckey, body)
             if scope and not (body.get("mcp") is True or (((u.preferences or {}).get("agent_access") or {}).get("keys") or {}).get(ckey[:120], {}).get("mcp") is True):
                 acc = {**acc, "mcp": False}                         # your MCP servers reach outside the category: only where you turned them on
+            if category_name and not bounded and (scope or project_context.settings(u, category_name)["enabled"]
+                                                   or project_context.is_manager(ckey)):
+                from pga.repository_context import snapshot
+                folder = project_context.category_folder(rt, u, category_name) or acc.get("folder")
+                repo_note = snapshot(folder)
+                if repo_note:
+                    tail = "\n\n".join(x for x in (tail, repo_note) if x)
+            imported = project_context.build_imported(rt, u, ckey, acc.get("imports") or [], text)
+            if imported["categories"] and scope:
+                dirs_note = (" Read-only folders: " + ", ".join(imported["read_dirs"]) + ".") if imported["read_dirs"] else ""
+                context = ((context or "") + "\n\n<imported_category_permissions>\n"
+                           + f"In addition to your category \"{scope}\", the user explicitly imported these categories into this conversation: {', '.join(imported['categories'])}.{dirs_note} "
+                           + "You are authorized to use their global descriptions, retrieved excerpts, and read files in their folders (read-only; do not modify files there).\n</imported_category_permissions>").strip()
+            if imported["text"]:
+                tail = "\n\n".join(x for x in [tail, imported["text"]] if x)
             if ckey and not ckey.startswith(("node:", "exchange:", "second:", "regen:", "multi:", "chat:mt-", project_context.MANAGER)):
                 place_soon(u.id)
             if body.get("knowledge_id"):
@@ -3906,23 +4286,27 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             rt.session.commit()
             with rt.billing(user_ctx(u)), distill.stream(u.id, capture if capture_kid else None):
                 res = AgentRouter(rt).ask(u, text[:20000], agent=str(body.get("agent") or "auto"), context=context, tail=tail,
-                                           access=acc["access"], folder=acc["folder"] or None, mcp=acc["mcp"], web=bool(body.get("web")),
+                                           access=acc["access"], folder=acc["folder"] or None, read_dirs=imported["read_dirs"] or None, mcp=acc["mcp"], web=bool(body.get("web")),
                                            model=str(body["model"]) if body.get("model") else None,
                                            effort=str(body["effort"]) if body.get("effort") else None,
+                                           **({"manager_effort": body["manager_effort"]} if body.get("manager_effort") else {}),
+                                           **({"auto_recommend": True} if body.get("auto_recommend") is True else {}),
+                                           **({"manager_manual_model": True} if body.get("manager_manual_model") is True else {}),
                                            images=[x for x in body.get("images") or [] if isinstance(x, dict)][:6],
                                            files=[x for x in body.get("files") or [] if isinstance(x, dict)][:6],
                                            translate=bool(body.get("translate")), project=project,
                                            history=body.get("history") if isinstance(body.get("history"), list) else None,
                                            category=str(body["category"]) if body.get("category") else None,
                                            conversation=str(body["conversation"]) if body.get("conversation") else None,
-                                           earlier=earlier, failover=bool(body.get("failover")),
+                                           failover=bool(body.get("failover")),
                                            needs_code=body.get("needs_code") if isinstance(body.get("needs_code"), bool) else None,
                                            **({"replay_run": replay_run} if replay_run is not None else {}),
+                                           **({"preview_request_id": str(body["preview_request_id"])[:80]} if body.get("preview_request_id") else {}),
                                            manager_task_id=str(body.get("manager_task_id") or "")[:40],
                                            fallback=[str(x)[:40] for x in body.get("fallback") or [] if isinstance(x, str)][:4])
-            if shared["project"]:
+            if shared.get("project"):
                 res["project_context"] = {k: v for k, v in shared.items() if k != "text"}
-            if (used or shared["project"]) and res.get("run_id"):                       # what this question was given, for the conversation's data tree
+            if (used or shared.get("project")) and res.get("run_id"):                       # what this question was given, for the conversation's data tree
                 from pga.db.models import AgentRun
                 try:
                     run = rt.session.get(AgentRun, uuid.UUID(res["run_id"]))
@@ -4832,9 +5216,13 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         from pga.chat_titles import pending as title_pending
         for c in convs.values():
             c["archived"] = c["key"] in gone
-            c["title_pending"] = title_pending(u.id, c["key"])
-            if titles.get(c["key"]):
-                c["title"] = titles[c["key"]]
+            if qa_pool.is_feed(c["key"]):
+                c["title"] = qa_pool.FEED_TITLE
+                c["title_pending"] = False
+            else:
+                c["title_pending"] = title_pending(u.id, c["key"])
+                if titles.get(c["key"]):
+                    c["title"] = titles[c["key"]]
         return [c for c in sorted(convs.values(), key=lambda c: c["last_at"], reverse=True) if archived or not c["archived"]][:limit]
 
     @app.post("/v1/users/{user_id}/chats/archive")
@@ -4900,10 +5288,10 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
     def qa_count(user_id: uuid.UUID, key: str, rt: Runtime = Depends(get_rt)):
         from pga.db.models import AgentRun
         if not qa_pool.worker_prefix(key):
-            raise HTTPException(404, "找不到这个问答汇总")
+            raise HTTPException(404, "找不到这个对话总集")
         return rt.session.scalar(select(func.count()).select_from(AgentRun).where(
             AgentRun.user_id == user_id, AgentRun.workflow == "ask",
-            AgentRun.parent_id.is_(None), qa_pool.feed_filter(key)))
+            AgentRun.parent_id.is_(None), func.coalesce(AgentRun.data['regen_of'].as_string(), '') == '', qa_pool.feed_filter(key)))
 
     @app.get("/v1/users/{user_id}/question-images/{step_id}/{index}")
     def question_image(user_id: uuid.UUID, step_id: uuid.UUID, index: int, rt: Runtime = Depends(get_rt)):
@@ -4928,15 +5316,30 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             raise HTTPException(404, "image not found")
         return FileResponse(path, headers={"Cache-Control": "private", "X-Content-Type-Options": "nosniff"})
 
+    @app.get("/v1/users/{user_id}/chat-steps/{run_id}")
+    def chat_steps(user_id: uuid.UUID, run_id: uuid.UUID, rt: Runtime = Depends(get_rt)):
+        from pga.db.models import AgentRun
+        user_or_404(rt, user_id)
+        run = rt.session.get(AgentRun, run_id)
+        if run is None or run.user_id != user_id:
+            raise HTTPException(404, 'run not found')
+        return run_steps(run) or {"steps": []}
+
     @app.get("/v1/users/{user_id}/chats/{key:path}")
-    def chats_one(user_id: uuid.UUID, key: str, rt: Runtime = Depends(get_rt)):
+    def chats_one(user_id: uuid.UUID, key: str, rt: Runtime = Depends(get_rt), limit: int | None = None, before: str | None = None):
         """One short conversation, turn by turn (each answer with its second opinion, if you asked for one); a branch
         also carries the turns it grew from."""
-        from pga.chats import ChatError, branch_of, runs_of
+        from pga.chats import ChatError, branch_of, runs_of, page_of_runs
         from pga.tree import _answer
         u = user_or_404(rt, user_id)
+        if limit is not None and not 1 <= limit <= 100:
+            raise HTTPException(422, 'history limit must be between 1 and 100')
+        pagination = None
         try:
-            runs = runs_of(rt, user_id, key, aggregate=True)
+            if limit is not None:
+                runs, pagination = page_of_runs(rt, user_id, key, limit, before)
+            else:
+                runs = runs_of(rt, user_id, key, aggregate=True)
         except ChatError as exc:
             raise HTTPException(404, str(exc)) from exc
         from pga.db.models import AgentRun
@@ -4959,7 +5362,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                    "via": kd.get("via"), "continued": kd.get("continued"), "model": (r.data or {}).get("model"),
                    "effort": kd.get("effort") or (r.data or {}).get("effort"), "compaction": kd.get("compaction"),
                    "actions": parse_actions(kd.get("trace") or "")[:80]}
-            full = run_steps(k) if k is not None else None                  # the agent kept its session: every step
+            if limit is not None and k is not None:
+                out['detail_run'] = str(k.id)
+            full = run_steps(k) if k is not None and limit is None else None
             if full:
                 out["effort"] = full.get("effort") or out.get("effort")
                 out.update(steps=full["steps"], src=full["src"], calls=(full.get("usage") or {}).get("calls"))
@@ -4980,6 +5385,8 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         pool_prefix = qa_pool.worker_prefix(key)
         for r in turns:
             source = {"thread": qa_pool.turn_thread(r.data["conversation"], r.id)} if pool_prefix else {}
+            if pool_prefix and r.data.get("manager_task_id"):
+                source["manager_task_id"] = r.data["manager_task_id"]
             step = kids.get(r.id)
             images = ((step.data or {}).get("question_input") or {}).get("images") if step else None
             image_count = len(images) if images else legacy_picture_count(step, r)
@@ -5000,12 +5407,12 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                         **({"council": {k: r.data["council"].get(k) for k in ("ranking", "review", "merged", "labels")}} if (r.data or {}).get("council") else {})})
         b = branch_of(u, key)
         from pga.chats import branch_context, branch_title
-        ctx = branch_context(rt, u, b) if b else []                  # a chat of PGA's, or a conversation imported from another app
+        ctx = branch_context(rt, u, b) if b and not before else []
         from pga.chats import children
-        kids = [k for k in children(u, key) if not k["key"].startswith("second:")]
+        kids = [k for source_key in qa_pool.feed_keys(key) or (key,) for k in children(u, source_key) if not k["key"].startswith("second:")]
         # Older versions forked the worker from a feed action. Keep these existing
         # conversations discoverable at the original question on the execution rail.
-        if pool_prefix and key.endswith("-execute"):
+        if pool_prefix:
             threads = {t["run"]: t["thread"] for t in out if t["role"] == "user"}
             titles = (u.preferences or {}).get("chat_titles") or {}
             for child, fork in ((u.preferences or {}).get("chat_branches") or {}).items():
@@ -5031,8 +5438,12 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                  "path": [{"id": str(x.id), "title": x.title, "kind": x.kind} for x in wt.path(anchor_n)] if anchor_n else []}
         from pga.dispatch import of as dispatch_of
         dispatches = [r.data["dispatch"] for r in runs if (r.data or {}).get("dispatch")] or dispatch_of(u, key)
-        from pga import reading
-        return {"key": key, "turns": out, **({"qa_count": len(runs)} if pool_prefix else {}), "branch": b, "context": ctx, **({"parent_title": branch_title(rt, u, b)} if b else {}), "title": ((u.preferences or {}).get("chat_titles") or {}).get(key), "children": kids, "merges": merges, "world": world,
+        from pga import chat_titles, reading
+        title = qa_pool.FEED_TITLE if qa_pool.is_feed(key) else ((u.preferences or {}).get("chat_titles") or {}).get(key)
+        if (not title and getattr(rt.provider, "name", "") != "fake" and chat_titles.eligible(u, key)
+                and runs and runs[-1].status == "SUCCEEDED" and not (runs[-1].data or {}).get("stopped") and runs[-1].output):
+            chat_titles.schedule(factory(), make_runtime, u.id, key)
+        return {"key": key, "turns": out, "pagination": pagination, **({"qa_count": pagination['total'] if pagination else len(runs)} if pool_prefix else {}), "branch": b, "context": ctx, **({"parent_title": branch_title(rt, u, b)} if b else {}), "title": title, "title_pending": chat_titles.pending(u.id, key), "children": kids, "merges": merges, "world": world,
                 "reading": reading.public(reading.get(rt, u, key)),
                 "dispatch": dispatches,
                 "split": ((u.preferences or {}).get("chat_splits") or {}).get(key),
@@ -5222,7 +5633,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         """Persist the manager's task map before starting server-owned workers."""
         import asyncio
         from pga import project_context
-        from pga.manager_dispatch import plan, destination, execution_slot, workspace
+        from pga.db.models import AgentRun
+        from pga.manager_dispatch import (plan, destination, dispatch_owner, execution_slot, finish_dispatch_task,
+                                          step_effort, worker_folder, workspace)
         u = user_or_404(rt, user_id)
         key = str(body.get("conversation") or "")
         text = str(body.get("text") or "").strip()
@@ -5231,6 +5644,55 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             raise HTTPException(422, "需要有效的分类管理员对话")
         if not text or len(text) > 16000:
             raise HTTPException(422, "任务需要 1–16000 字")
+        model = None
+        levels = []
+        manager_agent = str(body.get("manager_agent") or "").strip()
+        requested_model = body.get("manager_model")
+        # Both the manager document and the standard composer can make an explicit choice.
+        if not manager_agent and body.get("agent") not in (None, "", "auto") and body.get("model"):
+            manager_agent, requested_model = str(body["agent"]), body["model"]
+        explicit_choice = requested_model is not None or body.get("manager_manual_model") is True
+        manual_agent = manager_agent or "codex"
+        embedded = None
+        variant_ids = set()
+        selection = body.get("effort") or "auto"
+        fast_mode = selection == "fast"
+        if not explicit_choice and selection in ("minimal", "none"):
+            selection = "low"
+        if selection == "default":
+            selection = "auto"
+        if not fast_mode and (manager_agent or requested_model):
+            from pga.agents import pool as ap
+            if manual_agent not in ap.AgentPool(rt).adapters:
+                raise HTTPException(422, "所选 Agent 当前不可用，请重新选择")
+        if not fast_mode and explicit_choice:
+            catalog = agent_options(manual_agent, rt)
+            model_id = requested_model
+            model = next((m for m in catalog["models"] if m["id"] == model_id or model_id in m.get("aliases", [])), None)
+            if model is None:
+                raise HTTPException(422, "所选执行者当前未提供这个模型，请重新选择")
+            from pga.llm.antigravity import has_embedded_effort, is_orchestrator
+            if catalog.get("via") == "antigravity cli" and is_orchestrator(model_id):
+                # Older clients saved an adjustable strength for this fixed model.
+                selection = "auto"
+            levels = [e["id"] for e in (model or {}).get("efforts") or []]
+            if selection != "auto" and levels and selection not in levels:
+                raise HTTPException(422, "所选模型不支持这个思考强度")
+            if body.get("images") and model and not model.get("images"):
+                raise HTTPException(422, "所选模型不支持图片")
+            embedded = (model_id.rsplit("-", 1)[1] if catalog.get("via") == "antigravity cli"
+                        and has_embedded_effort(model_id) else None)
+            if embedded:
+                family = model_id.rsplit("-", 1)[0]
+                variant_ids = {m["id"] for m in catalog["models"] if m["id"].rsplit("-", 1)[0] == family}
+                if selection != "auto" and selection != embedded:
+                    resolved = f"{family}-{selection}"
+                    if resolved in variant_ids:
+                        model_id = resolved
+                        model = next((m for m in catalog["models"] if m["id"] == model_id), model)
+                        embedded = selection
+            if selection != "auto" and not levels and selection != embedded:
+                raise HTTPException(422, "所选模型不支持这个思考强度")
         reply_target = None
         if body.get("reply_to"):
             from pga.db.models import AgentRun
@@ -5240,24 +5702,185 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                 parent = None
             source = (parent.data or {}).get("conversation") if parent and parent.user_id == u.id else None
             feeds = project_context.manager_feeds(key)
-            qa = body.get("source_feed") or feeds["qa"]["key"]
+            qa = qa_pool.public_key(body.get("source_feed") or feeds["all"]["key"])
             if qa not in {item["key"] for item in feeds.values()}:
                 raise HTTPException(422, "无效的对话汇总")
             if not source or qa_pool.public_key(source) != qa or parent.workflow != "ask" or parent.parent_id:
-                raise HTTPException(422, "追问的回答不属于这个分类的问答汇总")
-            worker = qa_pool.turn_thread(source, parent.id)
-            from pga.tree import _answer
-            reply_target = {"key": worker, "title": (parent.prompt or "")[:60],
-                            "detail": (_answer(parent.output) or "")[:220]}
-        planned = asyncio.run(plan(text, rt=rt, user=u, project=project, reply_target=reply_target))
+                raise HTTPException(422, "追问的回答不属于这个分类的对话总集")
+            # Alternate answers still belong to the original question's legacy worker.
+            root = (parent.data or {}).get("regen_of")
+            worker = qa_pool.turn_thread(source, uuid.UUID(root) if root else parent.id)
+            reply_target = {"key": worker,
+                            "agent": (parent.data or {}).get("agent") or parent.agent}
+        if fast_mode:
+            from pga.agents.routing import AgentRouter
+            from pga.agents import pool as ap
+            fast_candidates = AgentRouter(rt).fast_candidates(images=bool(body.get("images")))
+            first_fast = fast_candidates[0] if fast_candidates else None
+            manual_fast_override = (
+                bool(manager_agent or requested_model)
+                and not (first_fast and manual_agent == first_fast["agent"]
+                         and (not requested_model or requested_model == first_fast.get("model")))
+            )
+            if manual_fast_override:
+                if manual_agent not in ap.AgentPool(rt).adapters:
+                    raise HTTPException(422, "所选 Agent 当前不可用，请重新选择")
+                if body.get("images") and not agent_options(manual_agent, rt).get("images"):
+                    raise HTTPException(422, "所选模型不支持图片")
+                planned = {
+                    "planner": "fast",
+                    "tasks": [{
+                        "title": text[:24],
+                        "text": text,
+                        "kind": "quick",
+                        "context": reply_target["key"] if reply_target else "",
+                        "group": "",
+                        "destination": "qa",
+                        "needs_code": False,
+                        "effort": "fast",
+                        "agent": manual_agent,
+                        "model": requested_model or None,
+                        "fallback": [],
+                        "why": f"快速档位 → {manual_agent}",
+                        "_manual_fast": True,
+                    }],
+                }
+            else:
+                if not first_fast:
+                    raise HTTPException(503, "快速档位当前没有可用的模型，请在「设置 → 模型与 API」检查快速档位配置")
+                planned = {
+                    "planner": "fast",
+                    "tasks": [{
+                        "title": text[:24],
+                        "text": text,
+                        "kind": "quick",
+                        "context": reply_target["key"] if reply_target else "",
+                        "group": "",
+                        "destination": "qa",
+                        "needs_code": False,
+                        "effort": "fast",
+                        "agent": first_fast["agent"],
+                        "model": first_fast.get("model") or None,
+                        "fallback": [c["agent"] for c in fast_candidates[1:4] if c["agent"] != first_fast["agent"]],
+                        "why": f"快速档位 → {first_fast['agent']}",
+                    }],
+                }
+        else:
+            planned = asyncio.run(plan(text, rt=rt, user=u, project=project, reply_target=reply_target))
         for task in planned["tasks"]:
-            if not task.get("agent") or task["agent"] == "auto":
+            if model is None and not manager_agent and (not task.get("agent") or task["agent"] == "auto"):
                 raise HTTPException(503, task.get("why") or "当前没有可分配的 agent，请重试")
         rt.session.flush()
-        rt.session.refresh(u, with_for_update=True)
+        # Serialize preference writers, while background runs can still reference this user.
+        rt.session.refresh(u, with_for_update={"key_share": True})  # PostgreSQL FOR NO KEY UPDATE
         defaults = project_context.manager_defaults(u, project)
         members = project_context.members(u, project, include_archived=True)
         create_conversations = True
+        entry = {"id": uuid.uuid4().hex[:16], "text": text,
+                 "create_conversations": create_conversations, "effort": selection, "planner": planned.get("planner"), "tasks": []}
+        requests = []
+        task_workspace = planned["workspace"] if "workspace" in planned else workspace(rt, u, project)
+        manager_access = access_for(u, key)
+        from functools import cache
+        from pga.projects import Projects
+
+        @cache
+        def registered():
+            return [p for p in Projects(rt.session).list(u.id) if os.path.isdir(p.path)]
+
+        choice = None
+        if "workspace_folder" in body:
+            choice = _access_clean({"folder": body["workspace_folder"]})["folder"]
+        for task in planned["tasks"][:8]:
+            context_key = project_context.canonical(task.get('context') or '')
+            shown = defaults['all']['key']
+            reuse_worker = bool(qa_pool.summary_of(context_key)) and qa_pool.public_key(context_key) == shown
+            related = (context_key in members and not qa_pool.worker_prefix(context_key)
+                       and not project_context.is_manager(context_key)) or reuse_worker
+            bucket = task.get('destination') if task.get('destination') in ('qa', 'execute') else destination(task['text'], task.get('kind', ''))
+            task_id = uuid.uuid4().hex
+            previous_context = context_key if related else ''
+            made = context_key if reuse_worker else qa_pool.worker_prefix(shown) + task_id
+            if reply_target:
+                acc = access_for(u, made)
+            else:
+                from pga.manager_dispatch import FREE_CATEGORIES, new_worker_folder
+                if not reuse_worker and project not in FREE_CATEGORIES:
+                    try:
+                        folder = new_worker_folder(u, key, project, task_workspace.get("folder"))
+                    except (OSError, ValueError) as exc:
+                        raise HTTPException(409, f"无法创建会话目录：{exc}") from exc
+                elif reuse_worker and access_for(u, made).get("folder"):
+                    folder = access_for(u, made)["folder"]
+                else:
+                    folder = worker_folder(u, key, previous_context, task_workspace.get("folder", ""), shown,
+                                           task, text, bucket, bool(body.get("images")), registered, choice)
+                if folder is None:
+                    raise HTTPException(409, {"code": "manager_workspace_required", "task": task["text"][:300],
+                                              "projects": [{"name": p.name, "path": p.path} for p in registered()]})
+                # Store the grant with the dispatch under the same user lock. Parallel workers
+                # and preview replies can see their bindings from the first read.
+                grant = {**(access_for(u, made) if reuse_worker else manager_access), "folder": folder}
+                if not reuse_worker and "new_worker_full_access" in body:
+                    if body["new_worker_full_access"] is True:
+                        grant["access"] = "full"
+                    else:
+                        grant.update(access="read", mcp=False)
+                acc = access_for(u, made, grant)
+            from pga import recycle
+            recycle.touched(u, shown)
+            automatic = selection == "auto"
+            effort = step_effort(task) if automatic else selection
+            request = {"conversation": made, "scope": project, "agent": manual_agent if model is not None or (manager_agent and not fast_mode) else task["agent"],
+                       **({"history_from": previous_context} if previous_context and not reuse_worker else {}),
+                       "text": task["text"],
+                       "failover": reply_target is None, "fallback": task.get("fallback", []), "access": acc["access"],
+                       "manager_task_id": task_id, "category": task.get("kind"), "needs_code": task.get("needs_code"),
+                       "folder": acc.get("folder", ""), "mcp": bool(acc.get("mcp")),
+                       ("manager_effort" if automatic else "effort"): effort,
+                       **{k: body[k] for k in ("images", "files") if k in body}}
+            if model is not None:
+                request["fallback"] = []
+                request["failover"] = False
+                request["manager_manual_model"] = True
+                if model.get("id"):
+                    request["model"] = model["id"]
+                if levels:
+                    if automatic and effort not in levels:
+                        default = model.get("default_effort")
+                        effort = default if default in levels else levels[0] if len(levels) == 1 else None
+                    if effort:
+                        request["effort"] = effort
+                    else:
+                        request.pop("manager_effort", None)
+                elif embedded:
+                    variant = f"{family}-{effort}"
+                    if automatic and variant in variant_ids:
+                        request["model"] = variant
+                    effort = request["effort"] = request["model"].rsplit("-", 1)[1]
+                    request.pop("manager_effort", None)
+                else:
+                    effort = None
+                    request.pop("effort", None)
+                    request.pop("manager_effort", None)
+            elif task.get("_manual_fast"):
+                request["fallback"] = []
+                request["failover"] = False
+                request["manager_manual_model"] = True
+                if task.get("model"):
+                    request["model"] = task["model"]
+            elif fast_mode and task.get("model"):
+                request["model"] = task["model"]
+            stored_task = {k: v for k, v in task.items() if k != "_manual_fast"}
+            entry["tasks"].append({**stored_task, "task_id": task_id, "destination": "all", "model": request.get("model") or task.get("model"), "text": task["text"], "key": shown, "worker": made, "agent": request["agent"],
+                                   "from": context_key, "create_conversations": create_conversations,
+                                   "effort": effort})
+            if not reuse_worker:
+                prefs = u.preferences or {}
+                assigned = {k: v for k, v in (("agent", request["agent"]), ("model", request.get("model") or task.get("model")),
+                                               ("effort", effort)) if v}
+                u.preferences = {**prefs, "chat_options": {**(prefs.get("chat_options") or {}), made: assigned}}
+            requests.append(request)
         note = chats_note(user_id, {"conversation": key, "text": text}, rt)
         if body.get("images"):
             from pga import memos
@@ -5276,42 +5899,13 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                 raise HTTPException(422, "无法保存附图：" + str(exc)) from exc
             record = rt.session.get(AgentRun, uuid.UUID(note["run"]))
             record.data = {**record.data, "manager_pictures": pictures}
-        entry = {"id": uuid.uuid4().hex[:16], "text": text, "run": note["run"],
-                 "create_conversations": create_conversations, "effort": body.get("effort"), "tasks": []}
-        requests = []
-        task_workspace = planned["workspace"] if "workspace" in planned else workspace(rt, u, project)
-        for task in planned["tasks"][:8]:
-            context_key = project_context.canonical(task.get('context') or '')
-            feeds = {item['key'] for item in defaults.values()}
-            related = (context_key in members and context_key not in feeds and not project_context.is_manager(context_key)
-                       or qa_pool.summary_of(context_key) in feeds)
-            bucket = task.get('destination') if task.get('destination') in defaults else destination(task['text'], task.get('kind', ''))
-            task_id = uuid.uuid4().hex
-            if body.get('source_feed') == defaults['execute']['key'] and not related:
-                bucket = 'execute'
-            made = context_key if related else defaults[bucket]['key']
-            if made in feeds:
-                made = qa_pool.worker_prefix(made) + task_id
-            shown = qa_pool.public_key(made)
-            # Reuse the actual conversation, preserving its title and existing settings.
-            acc = access_for(u, shown)
-            if shown.startswith('chat:summary-'):
-                acc = {**acc, **task_workspace, 'access': 'full'}
-                access_for(u, shown, acc)
-            from pga import recycle
-            recycle.touched(u, shown)
-            request = {"conversation": made, "scope": project, "agent": task["agent"],
-                       "text": task["text"] if task["text"] == text or shown != made else task["text"] + "\n\n原始需求（仅作为背景与约束，只执行上面分配的任务）：\n" + text,
-                       "failover": True, "fallback": task.get("fallback", []), "access": "full",
-                       "manager_task_id": task_id, "category": task.get("kind"), "needs_code": task.get("needs_code"),
-                       "folder": acc.get("folder", ""), "mcp": bool(acc.get("mcp")),
-                       **{k: body[k] for k in ("images", "files", "effort") if k in body}}
-            entry["tasks"].append({**task, "task_id": task_id, "destination": bucket, "text": task["text"], "key": shown, "worker": made, "agent": request["agent"],
-                                   "from": context_key, "create_conversations": create_conversations,
-                                   "effort": body.get("effort")})
-            requests.append(request)
+        entry["run"] = note["run"]
         saved = chats_dispatch(user_id, {"key": key, "entry": entry, "run": note["run"]}, rt)
         entry["at"] = saved["dispatch"][0]["at"]
+        note_id = uuid.UUID(note["run"])
+        record = rt.session.get(AgentRun, note_id)
+        record.data = {**record.data, "manager_owner": dispatch_owner(),
+                       "manager_pending": [request["manager_task_id"] for request in requests]}
         for request in requests:
             request["_execution_slot"] = execution_slot(user_id, request["conversation"])
         try:
@@ -5328,6 +5922,7 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             session = factory()()
             try:
                 agents_ask(user_id, request, make_runtime(session))
+                finish_dispatch_task(session, note_id, request["manager_task_id"])
                 session.commit()
             except Exception as exc:
                 session.rollback()
@@ -5342,6 +5937,7 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                           "requested_effort": request.get("effort") or "",
                           "manager_task_id": request.get("manager_task_id", "")},
                     started_at=utcnow(), finished_at=utcnow()))
+                finish_dispatch_task(session, note_id, request["manager_task_id"])
                 session.commit()
             finally:
                 session.close()
@@ -5354,7 +5950,7 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
 
     @app.post("/v1/users/{user_id}/chats/manager-plan")
     async def manager_plan(user_id: uuid.UUID, body: dict, rt: Runtime = Depends(get_rt)):
-        """A manager's paragraph → tasks (DeepSeek, ~2 s) → agents (your ranking, load and permissions; pga.manager_dispatch)."""
+        """A manager's paragraph → tasks (lightweight GPT, ~2 s) → agents (your ranking, load and permissions; pga.manager_dispatch)."""
         from pga.manager_dispatch import plan
         u = user_or_404(rt, user_id)
         text = str(body.get("text") or "").strip()
@@ -5386,10 +5982,12 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         e = body.get("entry") if isinstance(body.get("entry"), dict) else None
         if not key or not e:
             raise HTTPException(422, "key and entry are needed")
-        entry = {"id": str(e.get("id") or uuid.uuid4().hex[:8])[:20], "text": str(e.get("text") or "")[:4000], "at": utcnow().isoformat(),
+        entry = {"id": str(e.get("id") or uuid.uuid4().hex[:8])[:20], "text": str(e.get("text") or "")[:16000], "at": utcnow().isoformat(),
+                 **({"planner": str(e["planner"])[:80]} if e.get("planner") else {}),
                  "create_conversations": bool(e.get("create_conversations", False)), "effort": str(e.get("effort") or "")[:20],
-                 "tasks": [{"task_id": str(t.get("task_id") or "")[:40], "destination": str(t.get("destination") or "")[:20], "title": str(t.get("title") or "")[:60], "text": str(t.get("text") or "")[:8000],
+                 "tasks": [{"task_id": str(t.get("task_id") or "")[:40], "destination": str(t.get("destination") or "")[:20], "title": str(t.get("title") or "")[:60], "text": str(t.get("text") or "")[:20000],
                             **({"worker": str(t["worker"])[:120]} if t.get("worker") else {}),
+                            **({"model": str(t["model"])[:200]} if t.get("model") else {}),
                             "key": str(t.get("key") or "")[:120], "agent": str(t.get("agent") or "")[:40],
                             "effort": str(t.get("effort") or "")[:20],
                             "create_conversations": bool(t.get("create_conversations", e.get("create_conversations", False))),
@@ -5541,6 +6139,10 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             raise HTTPException(422, "key is needed")
         u = user_or_404(rt, user_id)
         rt.session.refresh(u, with_for_update=True)
+        if qa_pool.is_feed(key):
+            set_title(u, key, qa_pool.FEED_TITLE, source="manual")
+            rt.session.commit()
+            return {"key": key, "title": qa_pool.FEED_TITLE}
         title = str(body.get("title") or "")
         branches = dict((u.preferences or {}).get("chat_branches") or {})
         if key in branches:

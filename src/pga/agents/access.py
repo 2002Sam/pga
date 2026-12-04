@@ -1,7 +1,7 @@
 """Resolve conversation access before taking an independent branch snapshot."""
 from copy import deepcopy
 
-DEFAULT = {"access": "auto", "folder": "", "mcp": False}
+DEFAULT = {"access": "auto", "folder": "", "mcp": False, "imports": []}
 OLD_LEVELS = {"write": "auto"}
 
 
@@ -19,8 +19,16 @@ def access_key(user, key: str) -> str:
 
 
 def effective_access(user, key: str) -> dict:
+    from pga.project_context import is_manager
+    from pga.qa_pool import summary_of
+
     prefs = (user.preferences or {}).get("agent_access") or {}
+    key = access_key(user, key)
+    keys = prefs.get("keys") or {}
+    # A worker inherits its feed's defaults until it has its own settings.
+    # Presentation groups workers together; their working folders remain independent.
     got = deepcopy({**DEFAULT, **(prefs.get("default") or {}),
-                    **((prefs.get("keys") or {}).get(access_key(user, key)) or {})})
+                    **({"access": "full"} if is_manager(key) else {}),
+                    **(keys.get(summary_of(key)) or {}), **(keys.get(key) or {})})
     got["access"] = OLD_LEVELS.get(got["access"], got["access"])
     return got

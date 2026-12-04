@@ -48,7 +48,7 @@ export async function mountSheetEditor(en,host,{api,toast,fpStatus,fpBanner}) {
   #pgaFilePanel .pga-sheet [hidden]{display:none!important}#pgaFilePanel .pga-sheet .sheet-menu button{text-align:left}#pgaFilePanel .pga-sheet a{font-size:12px;white-space:nowrap;color:#3185db}
   `;host.append(style);
   const box=document.createElement('section');box.className='pga-sheet';box.setAttribute('aria-label','Excel编辑器');host.append(box);
-  box.innerHTML=`<div class="sheet-tools" role="toolbar" aria-label="表格工具"><select aria-label="工作表"></select><input class="sheet-search" aria-label="搜索表格" placeholder="搜索公司、岗位"><span class="sheet-address">—</span><button data-undo disabled title="撤销上一次单元格修改">撤销</button><button data-save disabled title="保存到Excel（⌘S / Ctrl+S）">保存</button><a data-link hidden target="_blank" rel="noopener noreferrer">打开链接 ↗</a><span class="sheet-count"></span><button data-help title="点击单元格直接输入；Enter 换行到下一格，Tab 向右，Alt+Enter 输入换行，Esc 取消本格编辑。公式只读，在 Excel/WPS 中重新计算。" aria-label="编辑帮助">?</button><button data-more aria-label="更多表格操作" aria-expanded="false">⋯</button></div><div class="sheet-menu" hidden><button data-action="preview">预览原表</button><button data-action="reload">重新载入</button><button data-action="external">用系统应用编辑</button><button data-action="copy">复制文件路径</button><button data-action="back">返回会话</button></div><div role="status" class="sheet-error"></div><div class="sheet-scroll"></div>`;
+  box.innerHTML=`<div class="sheet-tools" role="toolbar" aria-label="表格工具"><select aria-label="工作表"></select><input class="sheet-search" aria-label="搜索表格" placeholder="搜索公司、岗位"><span class="sheet-address">—</span><button data-undo disabled title="撤销上一次单元格修改">撤销</button><button data-save disabled title="保存到Excel（⌘S / Ctrl+S）">保存</button><a data-link hidden target="_blank" rel="noopener noreferrer">打开链接 ↗</a><span class="sheet-count"></span><button data-help title="点击单元格直接输入；Enter 换行到下一格，Tab 向右，Alt+Enter 输入换行，Esc 取消本格编辑。公式只读，在 Excel/WPS 中重新计算。" aria-label="编辑帮助">?</button><button data-open-system title="用系统默认程序打开" aria-label="用系统默认程序打开">↗</button><button data-more aria-label="更多表格操作" aria-expanded="false">⋯</button></div><div class="sheet-menu" hidden><button data-action="preview">预览原表</button><button data-action="reload">重新载入</button><button data-action="external">用系统应用编辑</button><button data-action="copy">复制文件路径</button><button data-action="back">返回会话</button></div><div role="status" class="sheet-error"></div><div class="sheet-scroll"></div>`;
   const tabs=box.querySelector('select'),search=box.querySelector('input'),undo=box.querySelector('[data-undo]'),saveButton=box.querySelector('[data-save]'),err=box.querySelector('.sheet-error'),grid=box.querySelector('.sheet-scroll'),link=box.querySelector('[data-link]'),menu=box.querySelector('.sheet-menu'),more=box.querySelector('[data-more]');
   let data,current=0,selected=null,editor=null,changes=new Map(),history=[],loading=false;
   const letter=n=>{let s='';for(n++;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s;};
@@ -188,6 +188,10 @@ export async function mountSheetEditor(en,host,{api,toast,fpStatus,fpBanner}) {
   more.onclick=()=>{menu.hidden=!menu.hidden;more.setAttribute('aria-expanded',String(!menu.hidden));};
   box.addEventListener('click',e=>{if(!menu.contains(e.target)&&e.target!==more)closeMenu();});
   box.querySelector('[data-help]').onclick=e=>toast(e.currentTarget.title);
+  box.querySelector('[data-open-system]').onclick=()=>{
+    if(!commit())return;
+    en.body.closest('#pgaFilePanel')?.querySelector('[data-file-system]')?.click();
+  };
   menu.onclick=async e=>{
     const action=e.target.dataset.action;if(!action)return;closeMenu();
     if(action==='reload'){

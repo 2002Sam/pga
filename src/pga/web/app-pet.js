@@ -13,9 +13,10 @@ function petTrim() {
   try { localStorage.setItem(PET_KEY+S.uid,JSON.stringify(petItems)); } catch {}
 }
 async function stOpenCompleted(key, project) {
+  key = typeof unifiedFeedKey === 'function' ? unifiedFeedKey(key) : key;
   if (S.view !== 'stage') show('stage');
   const current = pmBeginManagerOpen();
-  const existing = () => ST.nodes.find(n => n.type === 'win' && n.key === key);
+  const existing = () => ST.nodes.find(n => n.type === 'win' && (typeof unifiedFeedKey === 'function' ? unifiedFeedKey(n.key) : n.key) === key);
   let node;
   if (existing() || key.startsWith('chat:pm-')) {
     node = stOpen(key, key.startsWith('chat:pm-') && project ? {managerProject:project} : undefined);
@@ -37,6 +38,8 @@ async function stOpenCompleted(key, project) {
     }
   }
   if (!node) return false;
+  const frame = node.el?.querySelector('iframe')?.contentWindow;
+  if (frame?.S?.booted && frame.S.chat === key) await frame.loadChat(key, {force:true});
   window.stSaw?.(key);
   return ST.focus === node.id;
 }
@@ -57,7 +60,7 @@ function petShow(o) {
   if(old && Date.now()-old.at<15000 && (old.prio||0)>(o.prio||0))return;
   // Store only a compact record, never the caller's iframe, DOM nodes or callbacks.
   const item={key:o.key,project:o.project || old?.project,title:String(o.title||'对话').slice(0,160),text:String(o.text||'').slice(0,260),kind:o.kind||'done',read:false,at:Date.now(),prio:o.prio||0};
-  petItems=petItems.filter(x=>x.key!==item.key);petItems.unshift(item);petExpanded=true;petPage=0;petReaction=item.kind==='done'?'done':'attention';petTrim();petDraw();petArm();
+  petItems=petItems.filter(x=>x.key!==item.key);petItems.unshift(item);if(!o.cornerCard)petExpanded=true;petPage=0;petReaction=item.kind==='done'?'done':'attention';petTrim();petDraw();petArm();
 }
 window.petShow=petShow;
 function petArm(){clearTimeout(petTimer);if(petExpanded)petTimer=setTimeout(()=>{petExpanded=false;petDraw();},18000);}
@@ -93,12 +96,25 @@ function petCompleted(rows) {
 }
 let petPolling=false;
 async function petPoll(){
-  if(window.top!==window||petNative()||!S.uid||petPolling||typeof liveSnap!=='function')return;
-  petLoad();if(!petBox&&petItems.length)petDraw();
+  if(window.top!==window||!S.uid||petPolling||typeof liveSnap!=='function')return;
+  if (!petNative()) { petLoad(); if (!petBox && petItems.length) petDraw(); }
   petPolling=true;
-  try {for(const {key,run} of petCompleted(await liveSnap())){
+  try {
+    const rows = await liveSnap(undefined, true);
+    if (S.view !== 'stage' && typeof runningTasks === 'function') {
+      const active = runningTasks(rows, S.uid);
+      window.pgaNotifications?.setRunning?.(active.map(t => {
+        const key = t.feed || t.key;
+        const title = t.title || (typeof stTitle === 'function' ? stTitle(key) : S.chats?.find(c => c.key === key)?.title || L('对话', 'Chat'));
+        return { key, title, at: t.at };
+      }));
+    }
+    for(const {key,run} of petCompleted(rows)){
     const title=typeof stTitle==='function'?stTitle(key):S.chats?.find(c=>c.key===key)?.title||'对话';
-    petShow({key,title,kind:run.ok===false?'warn':'done',text:run.ok===false?(run.error||'运行未完成，点击查看'):String(run.text||'做完了，点一下查看').slice(-260)});
+    if (run.ok === false) { petShow({key,title,kind:'warn',text:run.error || '运行未完成，点击查看'}); continue; }
+    stRecordCompletion(key, run.finished * 1000);
+    notice({key,title:run.tags?.task_title || title,runId:run.id,startedAt:run.started*1000,at:run.finished*1000,kind:'done',text:L('已完成 · 点击查看对话','Finished · click to open'),
+      onClick:() => stOpenCompleted(key).catch(err => { toast(err.message); return false; })});
   }}catch{}finally{petPolling=false;}
 }
-if(window.top===window&&!petNative())setInterval(petPoll,2500);
+if(window.top===window)setInterval(petPoll,2500);

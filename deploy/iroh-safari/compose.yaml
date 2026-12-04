@@ -1,0 +1,29 @@
+services:
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/iroh-safari/Dockerfile
+    command: ["serve"]
+    restart: unless-stopped
+    environment:
+      PGA_IROH_MESH_FILE: /state/mesh.iroh.yaml
+    volumes:
+      - gateway-state:/state
+    ports:
+      - "80:80"
+      - "443:443"
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: service:gateway
+    environment:
+      PGA_GATEWAY_DOMAIN: ${PGA_GATEWAY_DOMAIN:?Specify the DNS name for iPhone}
+      PGA_GATEWAY_PASSWORD_HASH: ${PGA_GATEWAY_PASSWORD_HASH:?Specify the Caddy password hash}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  gateway-state:
+  caddy-data:
+  caddy-config:

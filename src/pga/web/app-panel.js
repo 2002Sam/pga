@@ -8,14 +8,17 @@
 const _hereKey = () => (S.lineView ? S.lineTarget : S.imp ? S.imp.key : S.treeItem ? S.treeItem.item : S.chat);
 function recentItems() {
   const by = new Map();
+  const feedTitle = (key) => (typeof isQaFeed === "function" && isQaFeed(key)) ? L("对话总集", "Conversations") : "";
   for (const x of S.tl?.sessions || []) {
     const r = by.get(x.item);
-    if (!r) by.set(x.item, { ...x, last: x.end || x.at, n: 1 });
-    else { r.n++; if ((x.end || x.at) > r.last) { r.last = x.end || x.at; r.id = x.id; } }
+    const title = feedTitle(x.item) || x.title;
+    if (!r) by.set(x.item, { ...x, title, last: x.end || x.at, n: 1 });
+    else { r.n++; if ((x.end || x.at) > r.last) { r.last = x.end || x.at; r.id = x.id; } if (feedTitle(x.item)) r.title = title; }
   }
   for (const c of S.chats || []) {
-    if (by.has(c.key)) { if (c.title) by.get(c.key).title = c.title; }
-    else by.set(c.key, { item: c.key, id: null, kind: "chat", title: c.title, last: c.last_at, agent: c.agent || "", n: 1, ref: { chat: c.key } });
+    const title = feedTitle(c.key) || c.title;
+    if (by.has(c.key)) { if (title) by.get(c.key).title = title; }
+    else by.set(c.key, { item: c.key, id: null, kind: "chat", title, last: c.last_at, agent: c.agent || "", n: 1, ref: { chat: c.key } });
   }
   return [...by.values()].sort((a, b) => String(b.last || "").localeCompare(String(a.last || "")));
 }
@@ -23,6 +26,7 @@ const dayGroup = (iso) => { const d = new Date(iso), now = new Date(), days = Ma
   return days <= 0 ? L("今天", "Today") : days === 1 ? L("昨天", "Yesterday") : days < 7 ? L("最近 7 天", "Previous 7 days") : days < 30 ? L("最近 30 天", "Previous 30 days") : L("更早", "Older"); };
 function renderRecent() {
   const box = $("#clist"); if (!box || EMBED) return;   // in a window the list is never shown
+  if (S.view === "chats" || S.view === "stage") return conversationSidebar.render(box);
   const xs = recentItems(), here = _hereKey(), keep = box.querySelector(".rlist")?.scrollTop;
   let html = "", g = null;
   for (const x of xs) {
@@ -37,8 +41,8 @@ function renderRecent() {
   if (keep) box.querySelector(".rlist").scrollTop = keep;
 }
 renderTimeline = renderRecent;
-function openItem(key) {
-  const x = recentItems().find((y) => y.item === key); if (!x) return;
+function openItem(key, x = recentItems().find(y => y.item === key)) {
+  if (!x) return;
   if (S.view !== "chats") show("chats");
   S.lineView = null; S.tlLine = null; S.tlSel = key;
   if (x.kind === "tree") { S.chat = null; S.imp = null; S.treeItem = x; renderRecent(); renderChat(); return; }
@@ -118,10 +122,10 @@ function envCard() {
   const known = parts.reduce((a, p) => a + p[1], 0), sys = Math.max(0, used - known);
   if (used) parts.push([L("系统与工具", "System and tools"), sys, "#f08aa8"]);
   const total = used || known, pct = Math.min(100, total / win * 100);
-  const folder = (acc.folder || acc.resolved_folder || "").split("/").filter(Boolean).pop() || L("目录待确认", "Folder pending");
+  const folder = remoteFolderLabel(acc) || (acc.folder || acc.resolved_folder || "").split("/").filter(Boolean).pop() || L("目录待确认", "Folder pending");
   box.innerHTML = `<div class="ecard"><div class="eh">${L("环境", "Environment")}</div>
-      <div class="erow"><span class="ei">💻</span>${L("这台电脑", "This computer")}<em>${esc(location.hostname)}</em></div>
-      <div class="erow"><span class="ei">📁</span><span class="ef" title="${esc(acc.folder || "")}">${esc(folder)}</span><a href="#" data-pickdir="1">${L("换", "Change")}</a></div>
+      <div class="erow"><span class="ei">💻</span>${acc.remote_workspace ? L("远程设备", "Remote device") : L("这台电脑", "This computer")}<em>${esc(acc.remote_workspace?.name || location.hostname)}</em></div>
+      <div class="erow"><span class="ei">📁</span><span class="ef" title="${esc(acc.folder || "")}">${esc(folder)}</span><a href="#" data-pickdir="${esc(key || "")}">${L("换", "Change")}</a></div>
       <div class="erow"><span class="ei">◆</span>${esc(agentLabel(last?.agent || agentName))}<em>${esc(last?.model || h.model || "")}</em></div>
       <div class="erow"><span class="ei">🔒</span>${esc({ read: L("只读", "Read only"), auto: L("自动", "Auto"), write: L("自动", "Auto"), full: L("完全批准", "Full approval") }[acc.access || "auto"] || acc.access)}${acc.mcp ? " · MCP" : ""}</div></div>
     <div class="ecard"><div class="eh">${L("上下文", "Context")}</div>

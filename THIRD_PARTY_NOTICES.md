@@ -3,6 +3,10 @@
 PGA's original code is licensed under Apache-2.0; see `LICENSE`.
 The components below retain their respective licenses.
 
+## iroh
+
+PGA uses the iroh Python and Swift bindings for its optional peer network. The bindings are available under Apache-2.0 or MIT. [Upstream source and licenses](https://github.com/n0-computer/iroh-ffi/tree/v1.2.0)
+
 ## Google OR-Tools
 
 The daily planner uses the Python OR-Tools knapsack solver to fit tasks into the user's available minutes.

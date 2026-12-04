@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from pga.agents.adapters import ADAPTERS, LLM
 from pga.agents.base import READ_ONLY, WORKSPACE_WRITE, Adapter, AgentResult, AgentTask
@@ -129,6 +130,12 @@ DEFAULT: dict[str, Any] = {
             "office": {"label": "办公", "prefer": ["workbuddy", "chatgpt", "claude", "deepseek"]},
             "quick": {"label": "日常快速", "prefer": ["deepseek", "hermes", "chatgpt"]},
         },
+        # ordered fast-response models used when thinking intensity is set to "fast" (快速)
+        "fast": {
+            "targets": [
+                {"agent": "deepseek", "model": "", "effort": "", "enabled": True},
+            ],
+        },
         # which internal tasks belong to which category (others stay on PGA's own model)
         "task_kinds": {
             "serious": ["synthesis", "deep_research", "comparison", "exploration", "motivation_forward", "r0_forward",
@@ -182,11 +189,38 @@ def load() -> dict:
         out["run"] = {**DEFAULT["run"], **(data.get("run") or {})}
         r = data.get("routing") or {}
         out["routing"] = {**out["routing"], **r, "categories": r.get("categories") or out["routing"]["categories"],
+                          "fast": r.get("fast") if isinstance(r.get("fast"), dict) else out["routing"]["fast"],
                           "task_kinds": r.get("task_kinds") or out["routing"]["task_kinds"]}
     for a in out["agents"].values():
         if a.get("adapter") in ("claude_local", "codex_local"):
             a.setdefault("max_concurrent", 4)
     return out
+
+
+def fast_targets(cfg: dict | None = None) -> list[dict]:
+    """Return normalized fast-tier targets: [{agent, model, effort, enabled}]."""
+    data = cfg if cfg is not None else load()
+    routing = data.get("routing") or {}
+    raw = (routing.get("fast") or {}).get("targets")
+    if isinstance(raw, list):
+        out = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            agent = str(item.get("agent") or "").strip()
+            if not agent:
+                continue
+            out.append({
+                "agent": agent,
+                "model": str(item.get("model") or "").strip()[:120],
+                "effort": str(item.get("effort") or "").strip()[:40],
+                "enabled": item.get("enabled", True) is not False,
+            })
+        return out
+    agents = data.get("agents") or {}
+    if "deepseek" in agents:
+        return [{"agent": "deepseek", "model": "", "effort": "", "enabled": True}]
+    return []
 
 
 def validate(data: dict) -> dict:
@@ -215,6 +249,31 @@ def validate(data: dict) -> dict:
         for n in c.get("prefer") or []:
             if n not in agents:
                 raise PoolError(f"routing {cat}: unknown agent {n!r}")
+    fast = r.get("fast")
+    if fast is not None:
+        if not isinstance(fast, dict):
+            raise PoolError("routing fast must be a mapping")
+        targets = fast.get("targets")
+        if targets is not None:
+            if not isinstance(targets, list):
+                raise PoolError("routing fast.targets must be a list")
+            cleaned = []
+            for item in targets:
+                if not isinstance(item, dict):
+                    raise PoolError("each fast target must be a mapping")
+                agent = str(item.get("agent") or "").strip()
+                if agent not in agents:
+                    raise PoolError(f"routing fast: unknown agent {agent!r}")
+                effort = str(item.get("effort") or "").strip()[:40]
+                if effort == "fast":
+                    effort = ""
+                cleaned.append({
+                    "agent": agent,
+                    "model": str(item.get("model") or "").strip()[:120],
+                    "effort": effort,
+                    "enabled": item.get("enabled", True) is not False,
+                })
+            fast["targets"] = cleaned
     return data
 
 
@@ -222,7 +281,7 @@ def save(data: dict) -> dict:
     data = validate({"agents": data.get("agents") or {}, "workflows": data.get("workflows") or {},
                      "routing": data.get("routing") or {}, "run": data.get("run") or {}})
     header = ("# PGA agent pool — which agents exist and how each kind of work is run.\n"
-              "# adapters: claude_local | codex_local | hermes_local | gemini_local | opencode_local | process | http | llm\n"
+              "# adapters: claude_local | codex_local | hermes_local | gemini_local | dsh_acp | opencode_local | process | http | llm\n"
               "# patterns: single (first available) · council (answer → peer review → chair) · convoy (plan → parallel → merge)\n")
     CONFIG.write_text(header + yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return load()
@@ -343,6 +402,13 @@ class AgentPool:
 
     # -------------------------------------------------------------- running
 
+    def _manager_quota_reason(self, name: str) -> str:
+        from pga.agents.quota import for_agent
+        # A queued assignment may start after another task has spent the remaining quota.
+        with Session(self.rt.session.get_bind()) as session:
+            quota = for_agent(session, name, self.cfg["agents"][name], self.adapters[name].type)
+        return quota.unavailable_reason(float(self.cfg["routing"].get("min_remaining", 0.1)))
+
     def _task(self, name: str, prompt: str, *, system: str, kind: str, workspace: str | None, permissions: str,
               timeout_s: float | None, want_json: bool, meta: dict | None = None) -> AgentTask:
         a = self.cfg["agents"][name]
@@ -355,7 +421,7 @@ class AgentPool:
         a = self.cfg["agents"][name]
         started = utcnow()
         proj = task.meta.get("project") if isinstance(task.meta.get("project"), dict) else {}
-        tags = {k: str(task.meta[k]) for k in ("aim", "perpetual", "role", "conversation", "question") if task.meta.get(k)}
+        tags = {k: str(task.meta[k]) for k in ("aim", "perpetual", "role", "conversation", "question", "preview_request_id") if task.meta.get(k)}
         activity = task.meta.get("manager_activity") or {}
         if activity.get("manager_task_id"):
             tags["manager_task_id"] = activity["manager_task_id"]
@@ -366,8 +432,12 @@ class AgentPool:
                          prompt=task.prompt, task_kind=task.meta.get("task_kind", ""), tags=tags)
         task.meta["live_id"] = lid
         adapter_type = self.adapters[name].type
+        if task.meta.get("model"):
+            live.set_extra(lid, "model", task.meta["model"])
+        if task.meta.get("effort"):
+            live.set_extra(lid, "effort", task.meta["effort"])
         effort = None
-        if adapter_type in ("codex_local", "claude_local", "hermes_local"):
+        if adapter_type in ("codex_local", "claude_local", "hermes_local", "dsh_acp"):
             default = a.get("reasoning") if adapter_type == "codex_local" else a.get("effort")
             if adapter_type == "hermes_local" and not default:
                 default = a.get("reasoning")
@@ -391,10 +461,16 @@ class AgentPool:
         acquired = []
         deadline = time.monotonic() + task.timeout_s
         res = None
+        startup_expired = threading.Event()
         check_timer = None
         if task.meta.get("manager_failover"):
             live.set_extra(lid, "_dispatch_reports", task.meta.get("dispatch_reports", []))
-            check_timer = threading.Timer(10.0, live.check_start, args=(lid,))
+            def check_response(run_id):
+                if live.stop_if_unresponsive(run_id):
+                    startup_expired.set()
+
+            remaining = task.meta.get("manager_start_deadline", float("inf")) - time.monotonic()
+            check_timer = threading.Timer(max(0, min(10.0, remaining)), check_response, args=(lid,))
             check_timer.daemon = True
             check_timer.start()
         try:
@@ -422,7 +498,10 @@ class AgentPool:
                 else:
                     live.set_extra(lid, "phase", "running")
                     try:
-                        res = self.adapters[name].run(task)
+                        if task.meta.get("manager_failover") and (reason := self._manager_quota_reason(name)):
+                            res = AgentResult(ok=False, status="SKIPPED", error=reason)
+                        else:
+                            res = self.adapters[name].run(task)
                     except Exception as exc:
                         if not task.meta.get("manager_failover"):
                             raise
@@ -435,6 +514,9 @@ class AgentPool:
             if check_timer:
                 check_timer.cancel()
                 check_timer.join()
+                if startup_expired.is_set() and res is not None:
+                    error = "agent 启动超时，未收到执行反馈"
+                    res = AgentResult(ok=False, status="TIMEOUT", error=error, agent=name, adapter=self.adapters[name].type)
             for lock in reversed(acquired):
                 lock.release()
             r = locals().get("res")

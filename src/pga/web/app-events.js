@@ -26,8 +26,8 @@ document.addEventListener("click", async (e) => {
   const cx = e.target.closest(".ctx button[data-cx]"); if (cx) { ctxDo(cx.dataset.cx, cx.closest(".ctx").dataset.node); return; }
   const tx = e.target.closest(".ctx button[data-tx]"); if (tx) { tlDo(tx.dataset.tx, tx.closest(".ctx").dataset.ts); return; }
   if (!e.target.closest(".ctx")) closeCtx();
-  const trb = e.target.closest(".trbtn"); if (trb) { toggleTranslate(trb); return; }
-  const t = e.target.closest("[data-usage-days], [data-bar], [data-view], [data-tnode], [data-tbud], [data-go], [data-goaim], [data-tab], [data-bud], [data-focus], [data-op], [data-do], [data-trnode], [data-doc], [data-compile], [data-ref], [data-unref], [data-mode], [data-refadd], [data-unrefnode], [data-move], [data-crefdel], [data-chrefdel], [data-answer], [data-drop], [data-cp], [data-closemodal], [data-chat], [data-arch], [data-plus], [data-ts], [data-setdir], [data-browsedir], [data-bgset], #accBrowse, [data-dir], [data-usedir], [data-pickdir], [data-stoplive], #usageBtn, #looseToggle, [data-second], [data-cbranch], [data-pin], [data-moveto], [data-archall], [data-acc], [data-accedit], #accSave, [data-tline], [data-tlmode], #lineSend, #lineNote, [data-ltarget], #moveGo, [data-litem], [data-opentree], #lineClear, #lineSteps, #lineSum, #lineOut, #tlImport, #archList, #impSend, #hubSync, #tidyGo, #joinGo, #unhideAll, #unbranch, #archToggle, #fold, #send, #curate, #rewrite, #dirBtn, #ctxBtn, #runBtn, #waitBtn, #setBtn, #saveSettings, #drawerBtn, #drawerClose, #newChat, #chatSend, #branchCount, #plant, #seedGo, #seedCancel, #unfold, .trbtn");
+  const ptr = e.target.closest("[data-page-tr]"); if (ptr) { togglePageTranslate(); return; }
+  const t = e.target.closest("[data-usage-days], [data-bar], [data-view], [data-tnode], [data-tbud], [data-go], [data-goaim], [data-tab], [data-bud], [data-focus], [data-op], [data-do], [data-trnode], [data-doc], [data-compile], [data-ref], [data-unref], [data-mode], [data-refadd], [data-unrefnode], [data-move], [data-crefdel], [data-chrefdel], [data-answer], [data-drop], [data-cp], [data-closemodal], [data-chat], [data-arch], [data-plus], [data-ts], [data-setdir], [data-browsedir], [data-bgset], #accBrowse, [data-dir], [data-usedir], [data-pickdir], [data-impcat], [data-impcat-rm], [data-stoplive], #usageBtn, #looseToggle, [data-second], [data-cbranch], [data-pin], [data-moveto], [data-archall], [data-acc], [data-accedit], #accSave, [data-tline], [data-tlmode], #lineSend, #lineNote, [data-ltarget], #moveGo, [data-litem], [data-opentree], #lineClear, #lineSteps, #lineSum, #lineOut, #tlImport, #archList, #impSend, #hubSync, #tidyGo, #joinGo, #unhideAll, #unbranch, #archToggle, #fold, #send, #curate, #rewrite, #dirBtn, #ctxBtn, #runBtn, #waitBtn, #setBtn, #saveSettings, #drawerBtn, #drawerClose, #newChat, #chatSend, #branchCount, #plant, #seedGo, #seedCancel, #unfold");
   if (!t && e.target.closest?.("#tlSvg") && S.tlLine) { S.tlLine = null; S.tlSel = null; renderTimeline(); renderChat(); return; }
   if (!t) return;
   if (t.tagName === "A" || t.dataset.tab || t.dataset.go || t.dataset.goaim || t.dataset.bar || t.dataset.view) e.preventDefault();
@@ -51,6 +51,14 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.dir) { browseDirs(t.dataset.dir); return; }
   if (t.dataset.usedir) { $("#accFolder").value = t.dataset.usedir; $("#dirBox").innerHTML = ""; return; }
   if (t.dataset.pickdir !== undefined) { e.preventDefault(); folderMenu(t, t.dataset.pickdir); return; }
+  if (t.dataset.impcat !== undefined) { e.preventDefault(); importCatMenu(t, t.dataset.impcat); return; }
+  if (t.dataset.impcatRm !== undefined) {
+    e.preventDefault();
+    const k = t.dataset.key || "";
+    const cur = (S.acc[k || "*new"] || {}).imports || [];
+    saveImportCats(k, cur.filter((x) => x !== t.dataset.impcatRm));
+    return;
+  }
   if (t.dataset.setdir !== undefined) { e.preventDefault(); setFolder(t.closest(".fmenu").dataset.key, t.dataset.setdir); return; }
   if (t.dataset.browsedir !== undefined) { e.preventDefault(); const k = t.closest(".fmenu").dataset.key; document.querySelector(".fmenu")?.remove(); await loadAcc(k); showAcc(k); setTimeout(() => browseDirs($("#accFolder")?.value || ""), 50); return; }
   if (t.dataset.stoplive) { requestLiveStop(t.dataset.stoplive); return; }
@@ -104,7 +112,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (t.dataset.chat) { S.chat = t.dataset.chat; history.replaceState(null, "", qs()); renderChatList(); renderChat(); loadChat(S.chat); return; }
-  if (t.id === "newChat") { const host = typeof stageNodeOf === "function" && stageNodeOf(); if (host) { host.P.stOpen(null, {win: host.n.id}); return; } S.multi = []; S.dispatchPlan = null; S.chat = null; S.imp = null; S.tlSel = null; S.lineView = null; S.tlLine = null; renderTimeline(); S.chatDraft = ""; history.replaceState(null, "", qs()); renderChatList(); renderChat(); $("#chatText")?.focus(); return; }
+  if (t.id === "newChat") { const host = typeof stageNodeOf === "function" && stageNodeOf(); if (host) { host.P.stOpen(null, {win: host.n.id}); return; } S.multi = []; S.dispatchPlan = null; S.chatChoiceActive = null; S.chat = pjNewFreeKey(); S.imp = null; S.tlSel = null; S.lineView = null; S.tlLine = null; renderTimeline(); S.chatDraft = ""; history.replaceState(null, "", qs()); renderChatList(); renderChat(); $("#chatText")?.focus(); return; }
   if (t.id === "chatSend") { chatSend(); return; }
   if (t.dataset.chrefdel) { S.chatRefs = S.chatRefs.filter((x) => x !== t.dataset.chrefdel); renderChat(); return; }
   if (t.id === "drawerBtn") { S.drawer = !S.drawer; if (!S.drawer) S.op = null; renderDrawer(); renderHead(); return; }
@@ -179,9 +187,47 @@ document.addEventListener("input", (e) => { if (e.target.id === "search") { S.se
 document.addEventListener("change", (e) => {
   if (e.target.id === "crefAdd" && e.target.value) { S.contRefs = [...S.contRefs, e.target.value]; renderCont(); return; }
   if (e.target.id === "chrefAdd" && e.target.value) { S.chatRefs = [...S.chatRefs, e.target.value]; renderChat(); return; }
-  if (e.target.id === "chatAgent") { const k = chatChoiceKey(); if (S.chatModel) delete S.chatModel[k]; if (S.chatEffort) delete S.chatEffort[k]; S.chatAgent = e.target.value; chatChoiceSave(k); renderChat(); return; }
-  if (e.target.id === "chatModel") { const k = chatChoiceKey(); S.chatModel = { ...(S.chatModel || {}), [k]: e.target.value }; if (!e.target.value) delete S.chatModel[k]; const efforts = S.agentOpts?.[S.chatAgent]?.models?.find(m => m.id === e.target.value)?.efforts || []; if (!efforts.some(x => x.id === S.chatEffort?.[k])) S.chatEffort[k] = ""; chatChoiceSave(k); renderChat(); return; }
-  if (e.target.id === "chatEffort") { S.chatEffort[chatChoiceKey()] = e.target.value; chatChoiceSave(); window.mrDraw?.(); return; }
+  if (e.target.id === "chatAgent") { const k = chatChoiceKey(); if (S.chatFastPrev) delete S.chatFastPrev[k]; if (S.chatModel) delete S.chatModel[k]; if (S.chatEffort) delete S.chatEffort[k]; S.chatAgent = e.target.value; chatChoiceSave(k); renderChat(); return; }
+  if (e.target.id === "chatModel") { const k = chatChoiceKey(); if (S.chatFastPrev) delete S.chatFastPrev[k]; S.chatModel = { ...(S.chatModel || {}), [k]: e.target.value }; if (!e.target.value) delete S.chatModel[k]; const efforts = S.agentOpts?.[S.chatAgent]?.models?.find(m => m.id === e.target.value)?.efforts || []; if (!efforts.some(x => x.id === S.chatEffort?.[k])) S.chatEffort[k] = ""; chatChoiceSave(k); renderChat(); return; }
+  if (e.target.id === "chatEffort") {
+    const k = chatChoiceKey(), next = e.target.value, prevEffort = S.chatEffort?.[k] || "";
+    const shown = chatShownChoice(k);
+    if (e.target.dataset?.modelFamily) {
+      window.mrApply({agent:shown.agent, model:e.target.dataset.modelFamily + '-' + next, effort:''}, k).catch(err => toast(err.message));
+      return;
+    }
+    const pin = S.chatAgent === 'auto' && shown.agent !== 'auto' && !!next;
+    if (pin) {
+      S.chatAgent = shown.agent;
+      S.chatModel = {...(S.chatModel || {}), [k]:shown.model};
+    }
+    S.chatEffort = { ...(S.chatEffort || {}), [k]: next };
+    let switched = pin;
+    const canDeepSeek = !S.agents?.length || S.agents.some(a => a.name === "deepseek" && a.enabled !== false && a.available !== false);
+    if (next === "fast" && prevEffort !== "fast" && S.chatAgent !== "deepseek" && canDeepSeek) {
+      S.chatFastPrev = { ...(S.chatFastPrev || {}), [k]: { agent: S.chatAgent || "auto", model: S.chatModel?.[k] || "" } };
+      const dsModel = S.agentOpts?.deepseek?.default_model || S.agentOpts?.deepseek?.models?.[0]?.id || "deepseek-chat";
+      S.chatAgent = "deepseek";
+      S.chatModel = { ...(S.chatModel || {}), [k]: dsModel };
+      switched = true;
+    } else if (next !== "fast" && S.chatFastPrev?.[k]) {
+      const restored = S.chatFastPrev[k];
+      delete S.chatFastPrev[k];
+      if (S.chatAgent === "deepseek") {
+        S.chatAgent = restored.agent || "auto";
+        S.chatModel = { ...(S.chatModel || {}), [k]: restored.model || "" };
+        if (!restored.model) delete S.chatModel[k];
+        switched = true;
+      }
+    }
+    chatChoiceSave(k);
+    if (switched) {
+      if (typeof rerenderComposer === "function") rerenderComposer();
+      else if (typeof renderChat === "function") renderChat();
+    }
+    window.mrDraw?.();
+    return;
+  }
   if (e.target.id === "showHidden") { S.showHidden = e.target.checked; drawTree(false); renderDialog(); }
 });
 document.addEventListener("keydown", (e) => {

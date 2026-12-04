@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 
 from pga.agent.common import UNTRUSTED_NOTE, ModelOutputError, fence, parse_json
 from pga.allocator import Estimates, Justification, RunRequest
@@ -49,6 +49,37 @@ def runs_of(rt: "Runtime", user_id: uuid.UUID, key: str, *, aggregate=False) -> 
         except ValueError as exc:
             raise ChatError("no such chat") from exc
     return list(rt.session.scalars(q.where(same).order_by(AgentRun.started_at, AgentRun.id)))
+
+
+def page_of_runs(rt: "Runtime", user_id: uuid.UUID, key: str, limit: int, before: str | None = None):
+    """Page complete question/answer groups, keeping regenerated versions together."""
+    from pga.qa_pool import feed_filter
+    same = feed_filter(key)
+    if key.startswith('run:'):
+        try:
+            same = or_(AgentRun.id == uuid.UUID(key[4:]), same)
+        except ValueError as exc:
+            raise ChatError('no such chat') from exc
+    base = select(AgentRun).where(AgentRun.user_id == user_id, AgentRun.parent_id.is_(None),
+                                 AgentRun.workflow == 'ask', same)
+    roots = base.where(func.coalesce(AgentRun.data['regen_of'].as_string(), '') == '')
+    total = rt.session.scalar(select(func.count()).select_from(roots.subquery()))
+    if before:
+        try:
+            cursor_id = uuid.UUID(before)
+        except ValueError as exc:
+            raise ChatError('invalid history cursor') from exc
+        cursor = rt.session.scalar(roots.where(AgentRun.id == cursor_id))
+        if cursor is None:
+            raise ChatError('history cursor does not belong to this conversation')
+        roots = roots.where(or_(AgentRun.started_at < cursor.started_at,
+                               and_(AgentRun.started_at == cursor.started_at, AgentRun.id < cursor.id)))
+    page = list(rt.session.scalars(roots.order_by(AgentRun.started_at.desc(), AgentRun.id.desc()).limit(limit + 1)))
+    more = len(page) > limit
+    page = list(reversed(page[:limit]))
+    versions = list(rt.session.scalars(base.where(AgentRun.data['regen_of'].as_string().in_([str(r.id) for r in page]))
+                                      .order_by(AgentRun.started_at, AgentRun.id))) if page else []
+    return [*page, *versions], {'has_more': more, 'before': str(page[0].id) if more else None, 'total': total}
 
 
 def fold(runs: list[AgentRun]) -> tuple[list[AgentRun], dict[str, list[AgentRun]]]:
@@ -465,7 +496,9 @@ def search(rt: "Runtime", user: User, q: str, limit: int = 30) -> list[dict]:
         seen.add(key)
         text = r.prompt or ""
         hit = snip(text) or snip(_answer(r.output) or "")
-        out.append({"key": key, "kind": "chat", "title": titles.get(key) or " ".join(text.split())[:60], "snippet": hit, "at": r.started_at.isoformat(),
+        from pga import qa_pool
+        title = qa_pool.FEED_TITLE if qa_pool.is_feed(key) else (titles.get(key) or " ".join(text.split())[:60])
+        out.append({"key": key, "kind": "chat", "title": title, "snippet": hit, "at": r.started_at.isoformat(),
                     "agent": d.get("agent") or r.agent})
     for c, a in rt.session.execute(select(AgentConversation, LinkedAgent).join(LinkedAgent, AgentConversation.linked_agent_id == LinkedAgent.id)
                                    .where(LinkedAgent.user_id == user.id, or_(AgentConversation.title.ilike(like), AgentConversation.excerpt.ilike(like)))
@@ -476,14 +509,19 @@ def search(rt: "Runtime", user: User, q: str, limit: int = 30) -> list[dict]:
 
 
 def set_title(user: User, key: str, title: str, *, source: str = "seed") -> None:
+    from pga import qa_pool
     titles = dict((user.preferences or {}).get("chat_titles") or {})
-    if title.strip():
-        titles[key[:120]] = title.strip()[:80]
-    else:
-        titles.pop(key[:120], None)
     states = dict((user.preferences or {}).get("chat_title_state") or {})
-    states[key[:120]] = {"mode": "manual" if title.strip() and source == "manual" else "seed",
-                        "revision": uuid.uuid4().hex}
+    if qa_pool.is_feed(key):
+        titles[key[:120]] = qa_pool.FEED_TITLE
+        states.pop(key[:120], None)
+    else:
+        if title.strip():
+            titles[key[:120]] = title.strip()[:80]
+        else:
+            titles.pop(key[:120], None)
+        states[key[:120]] = {"mode": "manual" if title.strip() and source == "manual" else "seed",
+                            "revision": uuid.uuid4().hex}
     user.preferences = {**(user.preferences or {}), "chat_titles": dict(list(titles.items())[-2000:]),
                         "chat_title_state": states}
 

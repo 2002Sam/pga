@@ -1,0 +1,13 @@
+services:
+  relay:
+    image: n0computer/iroh-relay:v1.5.0
+    command: ["--config-path", "/etc/iroh/relay.toml"]
+    restart: unless-stopped
+    ports:
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - ./relay.toml:/etc/iroh/relay.toml:ro
+      - relay-certificates:/certs
+volumes:
+  relay-certificates:

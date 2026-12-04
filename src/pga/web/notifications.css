@@ -1,0 +1,482 @@
+#notificationCenter {
+  position: fixed;
+  z-index: 11601;
+  top: max(5px, env(safe-area-inset-top));
+  right: max(10px, env(safe-area-inset-right));
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", sans-serif;
+}
+#notificationCenter [hidden],
+#notificationCenter[hidden] {
+  display: none;
+}
+#notificationCenter button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* Bell trigger */
+#notificationBell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+#notificationBell:hover,
+#notificationBell[aria-expanded=true] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+#notificationBell.is-running {
+  gap: 5px;
+}
+#notificationBell svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+#notificationBell .notification-label {
+  font: inherit;
+}
+#notificationBell .notification-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-style: normal;
+  font-weight: 550;
+  color: var(--accent);
+  white-space: nowrap;
+}
+#notificationBell .notification-running strong {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+#notificationBell .st-run-time,
+#notificationPanel .st-run-time {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #ffdc24;
+  color: #241b00;
+  font: 700 11px/15px ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+/* Panel anchoring */
+#notificationCenter:not(:has(#notificationBell)) #notificationPanel {
+  top: 32px;
+}
+body:has(#vStage.map-bottom:not([hidden])) #notificationCenter:not(:has(#notificationBell)) #notificationPanel {
+  position: fixed;
+  top: auto;
+  bottom: calc(var(--dock-height, 38px) + 4px);
+  right: 10px;
+}
+
+/* Panel shell */
+#notificationPanel {
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  box-sizing: border-box;
+  width: min(372px, calc(100vw - 20px));
+  max-height: min(560px, calc(100dvh - 68px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--ui-r-xl, 14px);
+  background: color-mix(in srgb, var(--ui-popover, var(--pop, var(--panel))) 94%, transparent);
+  border: 1px solid var(--ui-border-strong, var(--line-2, var(--line)));
+  box-shadow: inset 0 1px 0 var(--ui-sheen, transparent), var(--ui-shadow-pop, 0 14px 40px -8px rgba(0, 0, 0, .24));
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  color: var(--text);
+}
+
+/* Reset global app.css & skins.css button defaults inside the panel */
+#notificationPanel button {
+  height: auto;
+  min-height: 0;
+  white-space: normal;
+  border: 0;
+  border-radius: var(--ui-r-sm, 6px);
+  background: transparent;
+  box-shadow: none !important;
+  transform: none !important;
+  font-weight: inherit;
+}
+#notificationPanel button:hover,
+#notificationPanel button:active,
+#notificationPanel button:disabled {
+  border: 0;
+  box-shadow: none !important;
+  transform: none !important;
+}
+#notificationPanel button svg {
+  pointer-events: none;
+}
+
+/* Header */
+#notificationPanel header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid var(--ui-sep, var(--line));
+}
+#notificationPanel h2 {
+  margin: 0;
+  font-size: calc(14px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+#notificationPanel .notification-running-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+#notificationPanel .notification-running-count::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+#notificationPanel .notification-unread-count {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+#notificationPanel .notification-running-count:not([hidden]) + .notification-unread-count {
+  background: color-mix(in srgb, #e5484d 14%, transparent);
+  color: color-mix(in srgb, #e5484d 84%, var(--text));
+}
+#notificationPanel [data-clear] {
+  margin-left: auto;
+  height: 26px;
+  padding: 0 9px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+#notificationPanel [data-clear]:hover {
+  background: var(--ui-hover, var(--soft));
+  color: var(--text);
+}
+#notificationPanel [data-close] {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--ui-icon, var(--muted));
+  transition: background-color 120ms ease, color 120ms ease;
+}
+#notificationPanel [data-clear][hidden] + [data-close] {
+  margin-left: auto;
+}
+#notificationPanel [data-close]:hover {
+  background: var(--ui-hover, var(--soft));
+  color: var(--text);
+}
+
+/* Scrollable list */
+#notificationPanel .notification-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 6px 8px 10px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 27%, transparent) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  #notificationPanel .notification-list {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  #notificationPanel .notification-list::-webkit-scrollbar:vertical {
+    width: 8px;
+  }
+  #notificationPanel .notification-list::-webkit-scrollbar-track:vertical {
+    background: transparent;
+    box-shadow: none;
+  }
+  #notificationPanel .notification-list::-webkit-scrollbar-thumb:vertical {
+    background: color-mix(in srgb, var(--muted) 27%, transparent);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 999px;
+    box-shadow: none;
+  }
+}
+
+#notificationPanel .notification-list h3 {
+  margin: 10px 8px 4px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dim, var(--muted));
+  letter-spacing: 0.02em;
+}
+#notificationPanel .notification-list h3:first-child {
+  margin-top: 4px;
+}
+
+/* Running tasks section */
+#notificationPanel .notification-running-group {
+  margin: 0 0 6px;
+  padding-bottom: 6px;
+}
+#notificationPanel .notification-running-group:not(:last-child) {
+  border-bottom: 1px solid var(--ui-sep, var(--line));
+}
+#notificationPanel .notification-running-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+#notificationPanel .notification-running-heading span {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+#notificationPanel .notification-live-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+  animation: pga-live-pulse 1.8s ease-in-out infinite;
+}
+@keyframes pga-live-pulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 2.5px var(--accent-soft);
+  }
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #notificationPanel .notification-live-dot {
+    animation: none;
+  }
+}
+:root[data-motion="off"] #notificationPanel .notification-live-dot {
+  animation: none;
+}
+
+/* Notification & running rows */
+#notificationPanel .notification-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  margin: 3px 0;
+  border-radius: var(--ui-r-lg, 10px);
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+#notificationPanel .notification-row.unread {
+  background: color-mix(in srgb, var(--accent) 5.5%, var(--ui-surface-subtle, var(--soft)));
+  border-color: color-mix(in srgb, var(--accent) 18%, var(--ui-border, var(--line)));
+}
+#notificationPanel .notification-row.running {
+  background: color-mix(in srgb, var(--accent) 7%, var(--ui-surface-subtle, var(--soft)));
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--ui-border, var(--line)));
+}
+#notificationPanel .notification-row.unread::before,
+#notificationPanel .notification-row.running::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 15px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+  pointer-events: none;
+}
+#notificationPanel .notification-row.running::before {
+  top: 14px;
+  animation: pga-live-pulse 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  #notificationPanel .notification-row.running::before {
+    animation: none;
+  }
+}
+:root[data-motion="off"] #notificationPanel .notification-row.running::before {
+  animation: none;
+}
+#notificationPanel .notification-row:hover {
+  background: var(--ui-hover, var(--soft));
+  border-color: var(--ui-border, var(--line));
+}
+#notificationPanel .notification-row.unread:hover,
+#notificationPanel .notification-row.running:hover {
+  background: color-mix(in srgb, var(--accent) 10%, var(--ui-hover, var(--soft)));
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--ui-border, var(--line)));
+}
+
+/* Open buttons */
+#notificationPanel .notification-open,
+#notificationPanel .notification-running-open {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  padding: 9px 34px 9px 24px;
+  border-radius: inherit;
+}
+#notificationPanel .notification-running-open {
+  padding: 9px 12px 9px 24px;
+}
+#notificationPanel .notification-open:hover,
+#notificationPanel .notification-running-open:hover {
+  background: transparent;
+}
+#notificationPanel .notification-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+#notificationPanel .notification-row.running .notification-head {
+  align-items: center;
+}
+#notificationPanel .notification-open strong,
+#notificationPanel .notification-running-open strong {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--muted);
+}
+#notificationPanel .notification-row.unread .notification-open strong,
+#notificationPanel .notification-row.running .notification-running-open strong {
+  font-weight: 600;
+  color: var(--text);
+}
+#notificationPanel .notification-open time {
+  flex: none;
+  white-space: nowrap;
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  line-height: 1.4;
+  color: var(--dim, var(--muted));
+  font-variant-numeric: tabular-nums;
+}
+#notificationPanel .notification-open small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+  color: var(--dim, var(--muted));
+}
+#notificationPanel .notification-row.unread .notification-open small {
+  color: var(--muted);
+}
+
+/* Remove button */
+#notificationPanel .notification-remove {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--ui-r-sm, 6px);
+  color: var(--dim, var(--muted));
+  opacity: 0.4;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+#notificationPanel .notification-row:hover .notification-remove,
+#notificationPanel .notification-row:focus-within .notification-remove {
+  opacity: 0.85;
+}
+#notificationPanel .notification-remove:hover,
+#notificationPanel .notification-remove:focus-visible {
+  opacity: 1;
+  background: var(--ui-active, var(--hover));
+  color: var(--text);
+}
+
+/* Empty state */
+#notificationPanel .notification-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 20px 42px;
+  color: var(--dim, var(--muted));
+  text-align: center;
+}
+#notificationPanel .notification-empty.compact {
+  padding: 16px 12px 14px;
+  gap: 4px;
+}
+#notificationPanel .notification-empty svg {
+  opacity: 0.4;
+}
+#notificationPanel .notification-empty p {
+  margin: 0;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  color: var(--muted);
+}
+
+body:has(#notificationPanel:not([hidden])) #ntbox {
+  visibility: hidden;
+}

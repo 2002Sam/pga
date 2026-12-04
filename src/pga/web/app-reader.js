@@ -10,17 +10,17 @@ function readerButton(text, action, cls = '') {
 function readerServiceSelect(uid, onChange) {
   const select = readerElement('select');
   select.setAttribute('aria-label', L('翻译服务', 'Translation service'));
-  select.title = L('本地中英互译，首次使用下载模型。云翻译需自备密钥。已保存的译文会直接复用。',
-    'Local English–Chinese models download on first use. Cloud services require your own key. Saved translations are reused.');
-  const services = [['Local', L('本地离线 · 中英', 'Offline · EN/ZH')], ['Bing', L('微软 Azure', 'Microsoft Azure')],
-    ['Google', 'Google Cloud'], ['Youdao', L('有道智云', 'Youdao Cloud')]];
+  select.title = L('默认 Google 免密钥翻译，需要联网，可能限流。官方 API 需配置密钥。切换服务后重新翻译。',
+    'Google without a key is the default; requires internet and may be rate limited. Official APIs need credentials. Switching services retranslates the text.');
+  const services = [['GoogleWeb', L('Google · 免密钥', 'Google · No key')], ['Youdao', L('有道智云 · API', 'Youdao Cloud · API')],
+    ['Google', 'Google Cloud · API'], ['Bing', L('微软 Azure · API', 'Microsoft Azure · API')], ['Local', L('本地离线 · 中英', 'Offline · EN/ZH')]];
   for (const [id, label] of services) {
     const option = readerElement('option', '', label);
     option.value = id; select.append(option);
   }
-  const key = 'pga:reader-builtin-service:' + uid;
-  try { select.value = localStorage.getItem(key) || 'Local'; } catch {}
-  if (!select.value) select.value = 'Local';
+  const key = 'pga:reader-service-v2:' + uid;
+  try { select.value = localStorage.getItem(key) || 'GoogleWeb'; } catch {}
+  if (!select.value) select.value = 'GoogleWeb';
   select.onchange = () => {
     try { localStorage.setItem(key, select.value); } catch {}
     onChange();
@@ -35,7 +35,7 @@ function readerRequestTranslation(uid, service, target, blocks, signal) {
 function readerVisible(en) {
   return FILE_PANEL.active === en.id && !FILE_PANEL.host?.hidden && !document.hidden && en.body.isConnected;
 }
-function readerCacheKey(en, text) { return JSON.stringify([en.uid, en.web, 'zh-CN', text]); }
+function readerCacheKey(en, text) { return JSON.stringify([en.uid, en.web, en.reader?.service?.value || 'GoogleWeb', 'zh-CN', text]); }
 function readerRemember(key, text) {
   READER_CACHE.delete(key); READER_CACHE.set(key, text);
   while (READER_CACHE.size > 800) READER_CACHE.delete(READER_CACHE.keys().next().value);
@@ -203,12 +203,18 @@ function fpReaderMount(en, info) {
     r.blocks.filter(b => b.status === 'error').forEach(b => { b.status = 'idle'; readerPaintBlock(r, b); }); r.paused = false; readerPump(r);
   });
   const original = readerButton(L('原网页 ↗', 'Website ↗'), () => {
-    if (typeof fpBrowserAvailable === 'function' && fpBrowserAvailable()) openPgaBrowser(en.web, en.uid);
-    else window.open(en.web, '_blank', 'noopener');
+    window.open(en.web, '_blank', 'noopener');
   });
   const ask = readerButton(L('问 AI', 'Ask AI'), () => readerOpenAsk(r, null));
   r.service = readerServiceSelect(en.uid, () => {
-    if (r.mode !== 'original' && r.blocks.some(b => b.status === 'error')) r.retry.click();
+    readerStop(r);
+    for (const b of r.blocks) {
+      const cached = READER_CACHE.get(readerCacheKey(en, b.text));
+      b.translation = cached || ''; b.error = '';
+      b.status = cached ? 'done' : b.text.length > 3000 ? 'long' : 'idle';
+      readerPaintBlock(r, b);
+    }
+    r.paused = false; readerProgress(r); readerPump(r);
   });
   bar.append(modes, r.service, ask, original);
   const status = readerElement('div', 'rr-status'); status.append(progress, r.pause, r.retry);

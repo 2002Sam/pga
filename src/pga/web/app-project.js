@@ -56,7 +56,14 @@ if (window === window.top && Q.get('embed') && new URLSearchParams(location.hash
 /* every conversation under its project: the folder it ran in (Claude Code's / Codex's working folder; PGA's own chats without
    one are 日常对话), the most recently used project first, each folded or open as you left it */
 const PJN = L("日常对话", "Everyday chats");
-const pjName = (x) => { const p = (x?.project || "").trim(); return !p || p === "日常对话" || /^(scratch-|pga-agent-|tmp|new-chat$)/i.test(p) ? PJN : p; };   // PGA's own scratch folders are no project
+function pjUnassigned(key) {
+  return key?.startsWith('chat:free-') && !PJ.catalog?.of?.[key];
+}
+const pjName = x => {
+  if (pjUnassigned(x?.item)) return L('未分类', 'Unassigned');
+  const p = (x?.project || '').trim();
+  return !p || p === '日常对话' || /^(scratch-|pga-agent-|tmp|new-chat$)/i.test(p) ? PJN : p;
+};
 function pjGroups(xs) {
   const by = new Map();
   for (const x of xs) { const n = pjName(x); if (!by.has(n)) by.set(n, { name: n, items: [], last: "" }); const g = by.get(n); g.items.push(x); if ((x.last || "") > g.last) g.last = x.last || ""; }
@@ -67,7 +74,7 @@ function pjGroups(xs) {
 PJ.fold = (() => { try { return JSON.parse(localStorage.getItem("pga_pj_fold_v2") || "null"); } catch { return null; } })();
 function pjShut(name) { return PJ.fold?.[name] ?? true; }
 function pjHead(g, shut) {
-  return `<div class="rproj" data-rproj="${esc(g.name)}" title="${L("点一下收起 / 展开", "Click to fold / unfold")}"><span class="rpn">${esc(g.name)}</span><span class="rpc">${g.items.length}</span><button class="rmgr" data-pjmgr="${esc(g.name)}" title="${L("管理员：这个分类的对话树、关系图和管理员 agent", "Manager: this category's tree, graph and manager agent")}">◎</button><button data-sttidycat="pj:${esc(g.name)}" title="${L('按全局整理规则整理本分类','Apply global tidy rules to this category')}">整理</button><button class="rnew" data-pjnew="${esc(g.name)}" title="${L('在这个分类中新建对话', 'New conversation in this category')}">＋</button><button class="rcons" data-rcons="${esc(g.name)}" title="${L("按主题合并对话", "Merge conversations by topic")}">${L("整理合并", "Merge conversations")}</button><i>${shut ? "▸" : "▾"}</i></div>`;
+  return `<div class="rproj" data-rproj="${esc(g.name)}" title="${L("点一下收起 / 展开", "Click to fold / unfold")}"><i class="rpfold" aria-hidden="true">${shut ? "▸" : "▾"}</i><span class="rpn">${esc(g.name)}</span><span class="rpc">${g.items.length}</span>${g.items.length && g.items.every(x => pjUnassigned(x.item)) ? '' : `<button type="button" class="rnew" data-pjnew="${esc(g.name)}" title="${L('在这个分类中新建对话', 'New conversation in this category')}" aria-label="${L('在这个分类中新建对话', 'New conversation in this category')}">＋</button>`}</div>`;
 }
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-sttidycat], [data-rcons], [data-pjnew], [data-pjmgr]")) return;
@@ -78,7 +85,7 @@ document.addEventListener("click", (e) => {
   if (typeof stListItems === "function" && $("#stli")) stListItems(); pjStrip();
 }, true);
 PJ.fill = () => {
-  if (S.view !== "stage" || document.hidden) return;
+  if (S.view !== "stage" || document.hidden || globalThis.liveInputDelay?.()) return;
   const xs = typeof recentItems === "function" ? recentItems() : [], next = pjGroups(xs).slice(0, 4).map((g) => g.name).join("|");
   if (next === PJ.recentSig) return; PJ.recentSig = next; PJ.recent = new Set(next ? next.split("|") : []);
   if (xs.length) setTimeout(() => { if (typeof stListItems === "function" && $("#stli")) stListItems(); pjStrip(); }, 0);
@@ -128,6 +135,10 @@ setTimeout(() => { try { pjRender(); } catch {} }, 1500);   // once the page has
 })();
 
 // Categories are persisted on the user, separately from working folders and stage workspaces.
+function pjNewFreeKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return 'chat:free-' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
 const pjCanonical = key => key?.startsWith('imp:') ? 'c:' + key.slice(4) : key;
 const pjBaseRecent = recentItems;
 let pjRecentMemo = null;
@@ -145,7 +156,8 @@ function pjRecentItems() {
   const seen = new Set(xs.map(x => pjCanonical(x.item)));
   for (const [key, draft] of Object.entries(catalog.drafts || {})) if (!seen.has(key))
     xs.push({item:key,kind:'chat',title:L('新对话','New chat'),last:draft.at,ref:{chat:key}});
-  return xs.map(x => ({...x, project:catalog.of?.[pjCanonical(x.item)] || x.project}));
+  const archived = new Set(catalog.archived_keys || []);
+  return xs.filter(x => !archived.has(pjCanonical(x.item))).map(x => ({...x, project:catalog.of?.[pjCanonical(x.item)] || x.project}));
 };
 async function pjCatalog() {
   const catalog = await api(`/v1/users/${S.uid}/conversation-projects`);
@@ -163,7 +175,10 @@ async function pjCreate(project, { manager = false } = {}) {   // manager: the n
     PJ.fold = {...(PJ.fold || {}), [r.project]:false};
     try { localStorage.setItem('pga_pj_fold_v2', JSON.stringify(PJ.fold)); } catch {}
     const host = window.parent !== window && window.parent.stOpen ? window.parent : window;
-    if (host.stOpen) {
+    if (!manager && host === window && S.view === "chats") {
+      S.chat = r.key; S.imp = S.treeItem = S.lineView = null;
+      history.replaceState(null, "", qs()); renderChat(); await loadChat(r.key); await loadChats();
+    } else if (host.stOpen) {
       if (host !== window) await host.pjCatalog();
       if (host.S.view !== 'stage') host.show('stage');
       if (manager && host.mgOpen) await host.mgOpen(r.project);
@@ -177,6 +192,17 @@ async function pjCreate(project, { manager = false } = {}) {   // manager: the n
   } catch (err) { toast(err.message); }
   finally { PJ.creating = false; }
 }
+document.addEventListener('click', e => {
+  const button = e.target.closest('#chatProject');
+  if (button) pjAssignDialog(pjKey(), button);
+});
+document.addEventListener('keydown', e => {
+  if (e.isComposing || e.repeat || !(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.code !== 'KeyL') return;
+  const embedded = stageNodeOf();
+  const node = embedded?.n || (S.view === 'stage' && ST.nodes.find(w => w.id === ST.focus));
+  const button = node?.el?.querySelector('[data-stw="project"]') || document.querySelector('#chatProject');
+  if (button) { e.preventDefault(); e.stopPropagation(); button.click(); }
+}, true);
 async function pjAssignDialog(key, trigger) {
   if (!key) { toast(L('请先创建对话','Create a conversation first')); return; }
   if (!trigger || trigger.disabled) return;
@@ -184,7 +210,7 @@ async function pjAssignDialog(key, trigger) {
   trigger.disabled = true;
   try {
     closeComposerMenu();
-    const cat = await pjCatalog(), current = cat.of[pjCanonical(key)] || pjName(recentItems().find(x=>pjCanonical(x.item)===pjCanonical(key)));
+    const cat = await pjCatalog(), current = cat.of[pjCanonical(key)] || (key.startsWith("chat:free-") ? "" : pjName(recentItems().find(x=>pjCanonical(x.item)===pjCanonical(key))));
     if (!trigger.isConnected) return;
     const select = document.createElement('select');
     select.title = L('归入分类','Move to category');
@@ -225,7 +251,7 @@ document.addEventListener('click', async e => {
     e.preventDefault(); e.stopImmediatePropagation(); window.stMapHideTip?.();
     if (PJ.creating) return;
     try { await pjCatalog(); } catch {}
-    const names = new Set(PJ.catalog?.names || []); let i = 1;
+    const names = new Set([...(PJ.catalog?.names || []), ...(PJ.catalog?.archived_groups || [])]); let i = 1;
     while (names.has(L('新分区', 'New section ') + i)) i++;
     await pjCreate(L('新分区', 'New section ') + i, { manager: true });   // no dialog: 新分区1, 2 … with its manager open; rename it later
     return;
@@ -242,7 +268,7 @@ loadTimeline = async function (...args) {
   return pjLoadTimeline(...args);
 };
 
-// Keep map navigation on one click; defer it briefly so a double click only opens context.
+// Delay category filtering so a double click can rename the category.
 document.addEventListener('pointerdown', e => {
   if (!e.target.closest('[data-pjmap]')) clearTimeout(PJ.mapClick);
 }, true);
@@ -251,8 +277,8 @@ document.addEventListener('click', e => {
   e.preventDefault(); e.stopImmediatePropagation(); window.stMapHideTip?.();
   clearTimeout(PJ.mapClick);
   if (e.detail > 1) return;
-  const project = button.dataset.pjmap, x = e.clientX, y = e.clientY;
-  PJ.mapClick = setTimeout(() => window.stProjectJump?.(project, x, y), 260);
+  const group = "pj:" + button.dataset.pjmap;
+  PJ.mapClick = setTimeout(() => stGroupToggle(group, true), 260);
 }, true);
 document.addEventListener('dblclick', e => {
   const button = e.target.closest('[data-pjmap]'); if (!button) return;
@@ -282,6 +308,7 @@ function pjRenameInline(button) {
 async function pjRename(old, name) {          // the tidy-up's own rename: every conversation filed under it moves, and it can be undone there
   await api(`/v1/users/${S.uid}/consolidate/structure/apply`, { body: { merges: [], renames: [{ from: old, to: name }] } });
   const host = window.parent !== window && window.parent.ST ? window.parent : window;
+  if (host.ST?.groupSolo === 'pj:' + old) host.ST.groupSolo = 'pj:' + name;
   for (const n of host.ST?.nodes || []) {
     if (n.managerProject === old) { n.managerProject = name; n.title = `${name} · ${L('管理员', 'Manager')}`; }
     if (n.creationGroup?.id === 'pj:' + old) n.creationGroup = { ...n.creationGroup, id: 'pj:' + name, name };
@@ -321,7 +348,11 @@ async function pjShared(project) {
 async function pjProjectPicker() {
   try {
     const cat = await pjCatalog();
-    modal(`<h2>${L('选择项目','Choose project')}</h2><div class="pj-picker">${cat.names.map(name=>`<div class="row"><b>${esc(name)}</b><button data-pjnew="${esc(name)}">＋ ${L('新对话','New chat')}</button><button data-pjcontext="${esc(name)}">${L('资料与记忆','Context')}</button></div>`).join('')}</div>`);
+    const actions = (name, archived) => `<button data-cat-action="${archived ? 'restore' : 'archive'}" data-category="${esc(name)}">${archived ? L('恢复','Restore') : L('归档','Archive')}</button><button data-cat-action="delete" data-category="${esc(name)}">${L('删除','Delete')}</button>`;
+    const rows = cat.names.map(name => `<div class="row"><b>${esc(name)}</b><button data-pjnew="${esc(name)}">＋ ${L('新对话','New chat')}</button><button data-pjcontext="${esc(name)}">${L('资料与记忆','Context')}</button>${name === '日常对话' ? '' : actions(name, false)}</div>`);
+    for (const name of cat.archived_groups || []) rows.push(`<div class="row"><b>${esc(name)} · ${L('已归档','Archived')}</b>${actions(name, true)}</div>`);
+    modal(`<h2>${L('管理分区','Manage categories')}</h2><div class="pj-picker">${rows.join('')}</div>`);
+
   } catch (err) { toast(err.message); }
 }
 document.addEventListener('click', async e => {
@@ -427,7 +458,7 @@ function pjMountManagerFind(nav, project) {
   dialog.innerHTML = `<form class="pj-find-form" role="search"><input type="search" maxlength="600" aria-label="${esc(label)}" placeholder="${esc(label)}"></form>
     <div class="pj-find-popup" hidden><div class="pj-find-status" role="status"></div><div class="pj-find-results"></div>
     <nav class="pj-find-pages" hidden><button type="button" data-prev>${L('上一页','Previous')}</button><span></span><button type="button" data-next>${L('下一页','Next')}</button></nav></div>`;
-  nav.append(dialog);
+  nav.prepend(dialog);
   const popup = dialog.querySelector('.pj-find-popup');
   const form = dialog.querySelector('form'), input = form.querySelector('input');
   const results = dialog.querySelector('.pj-find-results'), status = dialog.querySelector('.pj-find-status');
@@ -512,4 +543,28 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation();
   if(open?.getClientRects().length){open.focus();open.select();return;}
   host.pjFindConversations(S.view==='stage' ? null : pjKey(), Q.get('manager'));
+}, true);
+
+document.addEventListener('click', async event => {
+  const menu = event.target.closest('[data-history-actions]');
+  if (menu) {
+    event.stopImmediatePropagation();
+    const key = esc(menu.dataset.historyActions), title = esc(menu.dataset.chatTitle);
+    modal(`<h2>${title}</h2><button data-cat-action="archive" data-chat-key="${key}">${L('归档','Archive')}</button><button data-cat-action="delete" data-chat-key="${key}" data-chat-title="${title}">${L('删除','Delete')}</button>`);
+    return;
+  }
+  const button = event.target.closest('[data-cat-action]');
+  if (!button) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const {catAction: action, category: project, chatKey: key} = button.dataset;
+  const target = project || button.dataset.chatTitle || button.closest('[data-ritem]')?.querySelector('b')?.textContent || key;
+  if (action === 'delete' && !confirm(project
+      ? L(`永久删除分区「${target}」及其中所有对话？`, `Permanently delete “${target}” and its conversations?`)
+      : L(`永久删除对话「${target}」？`, `Permanently delete “${target}”?`))) return;
+  button.disabled = true;
+  try {
+    await api(`/v1/users/${S.uid}/conversation-actions`, {body:{action, project, key}});
+    location.reload();
+  } catch (err) { button.disabled = false; toast(err.message); }
 }, true);

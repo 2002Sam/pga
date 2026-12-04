@@ -62,14 +62,26 @@ def save(user: User, st: dict) -> None:
     user.preferences = {**(user.preferences or {}), "projects": st}
 
 
-def assign(user: User, key: str, project: str, create: bool = False) -> str:
-    st = state(user)
+def _category(st: dict, project: str, create: bool) -> str:
     project = (st.get("merged") or {}).get(project, project)
     if project not in st["list"] and project != EVERYDAY:
         if not create or not project or len(project) > 60:
             raise ValueError("Unknown conversation category")
-        st["mine"] = [*st["mine"], project]      # a category you made (＋ on the stage): yours from now on
+        st["mine"] = list(dict.fromkeys([*st["mine"], project]))      # a category you made (＋ on the stage): yours from now on
         st["list"] = [*st["list"], project]
+    return project
+
+
+def ensure_category(user: User, project: str) -> str:
+    st = state(user)
+    name = _category(st, project, create=True)
+    save(user, st)
+    return name
+
+
+def assign(user: User, key: str, project: str, create: bool = False) -> str:
+    st = state(user)
+    project = _category(st, project, create)
     key = "c:" + key[4:] if key.startswith("imp:") else key
     if not key or len(key) > 120 or not key.startswith(("chat:", "c:", "agent:", "n:")):
         raise ValueError("Invalid conversation key")
@@ -78,6 +90,34 @@ def assign(user: User, key: str, project: str, create: bool = False) -> str:
     save(user, st)
     return key
 
+
+
+def rename(user: User, old: str, new: str) -> str:
+    st = state(user)
+    old = (st.get("merged") or {}).get(old, old)
+    new = str(new or "").strip()
+    if old not in st["list"] or old == EVERYDAY:
+        raise ValueError("Unknown conversation category")
+    if not new or len(new) > 60:
+        raise ValueError("Category name must be 1 to 60 characters")
+    if new == EVERYDAY:
+        raise ValueError("That category name is reserved")
+    if new != old and new in st["list"]:
+        raise ValueError("A category with that name already exists")
+    st["list"] = [new if p == old else p for p in st["list"]]
+    st["mine"] = [new if p == old else p for p in st["mine"]]
+    st["of"] = {k: new if p == old else p for k, p in st["of"].items()}
+    st["manual"] = {k: new if p == old else p for k, p in st.get("manual", {}).items()}
+    st["about"] = { (new if p == old else p): v for p, v in st.get("about", {}).items() }
+    st.setdefault("merged", {})[old] = new
+    save(user, st)
+    prefs = dict(user.preferences or {})
+    prefs["project_managers"] = {k: new if v == old else v for k, v in (prefs.get("project_managers") or {}).items()}
+    prefs["scoped_chats"] = {k: new if v == old else v for k, v in (prefs.get("scoped_chats") or {}).items()}
+    prefs["project_shared"] = {new if k == old else k: ({**v, "project": new} if k == old else v)
+                               for k, v in (prefs.get("project_shared") or {}).items()}
+    user.preferences = prefs
+    return new
 
 def by_rule(folder: str, projects: list[str]) -> str | None:
     """A folder that names one of your projects goes there; a meaningless one says nothing."""
@@ -94,6 +134,8 @@ def by_rule(folder: str, projects: list[str]) -> str | None:
 
 def project_of(st: dict, key: str, folder: str) -> str:
     """What a conversation is shown under: what was decided for it, else what its folder says, else 日常对话."""
+    if key.startswith("chat:free-") and key not in st["of"]:
+        return ""
     p = st["of"].get(key) or by_rule(folder, st["list"]) or EVERYDAY
     return (st.get("merged") or {}).get(p, p)           # a folder merged into another (pga.consolidate) is shown as that one
 
@@ -122,7 +164,7 @@ def sort(rt: "Runtime", user: User, items: list | None = None, limit: int = 240,
         st["list"] = list(dict.fromkeys([*st["mine"], *st["of"].values()]))
     todo, ruled = [], 0
     for it in items:
-        if it.key in st["of"]:
+        if it.key in st["of"] or it.key.startswith("chat:free-"):
             continue
         p = by_rule(it.project, st["list"])
         if p:

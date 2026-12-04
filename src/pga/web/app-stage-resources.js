@@ -3,7 +3,7 @@
 const ST_RESOURCES = {maxPages: 20, idleMs: 120000};
 function stAutoCloseProtected(n) {
   if (!n.key || n.pad || n.memo || n.knowledge || n.file || n.managerProject || n.key.startsWith('chat:pm-')
-    || n.screenPin || n.id === ST.focus || n.run || n.done || n._pgRestoring || stBusy(n)) return true;
+    || n.screenPin || n.id === ST.focus || n.run || n.done || n._pgRestoring || stBusy(n) || stChatHasMark(n)) return true;
   // Do not guess whether a task is idle when status polling is unavailable.
   if (!ST.liveCheckedAt || Date.now() - ST.liveCheckedAt > 10000) return true;
   const live = ST.liveByKey?.get(n.key);
@@ -24,7 +24,7 @@ function stAutoCloseProtected(n) {
   return false;
 }
 function stAutoCloseIdlePages() {
-  if (S.view !== 'stage' || !$('#vStage')?.dataset.ready || document.hidden || ST.frameMoving || ST.navigation
+  if (S.view !== 'stage' || globalThis.liveInputDelay?.() || !$('#vStage')?.dataset.ready || document.hidden || ST.frameMoving || ST.navigation
     || ST.drag || ST.pan || ST.overview || ST.rz || ST.branchResize || performance.now() - (ST.movedAt || 0) < 1500) return 0;
   const pages = stWins().filter(n => n.key && !n.pad && !n.memo && !n.knowledge && !n.file && !n.managerProject && !n.key.startsWith('chat:pm-'));
   let excess = pages.length - ST_RESOURCES.maxPages;

@@ -66,6 +66,7 @@ function renderHead() {
   $("#dh").innerHTML = `<div class="dh2">${n ? `<span class="kind">${kindLabel(n)}</span>` : ""}<h1 title="${esc((YOU() ? L("你的对话树", "Your conversation tree") : S.tree.aim?.text || "") + " / " + (n?.title || ""))}">${esc(n?.title || "")}</h1>
       ${YOU() ? "" : renderRunPills()}
       <input type="text" id="search" placeholder="${L("搜索对话", "Search")}" value="${esc(S.search)}">
+      ${typeof pageTrButtonHtml === "function" ? pageTrButtonHtml() : ""}
       <button class="sm ${S.drawer ? "" : "ghost"}" id="drawerBtn" title="${L("概览、行为、多次生成、代码、知识和节点操作", "Overview, behaviour, samples, code, knowledge and node actions")}">${S.drawer ? L("收起详情", "Hide details") : L("详情 ▸", "Details ▸")}</button></div>`;
   if (keepQ) { const s = $("#search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
 }
@@ -148,6 +149,7 @@ function renderDialog() {
   box.innerHTML = (EN && d0?._tr === "running" ? `<div class="trnote">Translating the dialogue into English… ${d0._trDone || 0} / ${d0._trTotal || 0}</div>` : "")
     + `<div class="chainhead">${L(`从根到这里一共 ${nodes.length} 段，是一条连续的对话；节点之间用线隔开。`, `${nodes.length} stretches from the root, read as one conversation; a line marks each node.`)}</div>${parts}${forkNote}`
     + (S.sending && S.view === "tree" ? `<div class="mine-q">${md(S.draft || "")}</div>` + workCard() : "");
+  if (typeof syncPageTranslation === "function") syncPageTranslation();
   wrap.dataset.node = n.id; if (keep != null) wrap.scrollTop = keep;
 }
 
@@ -306,8 +308,24 @@ function autoGrowSoon(t) {
 }
 function autoGrow(t) {                               // the composer grows with what you type (up to 240 px) and shrinks back when you delete
   if (!t) return;
+  // Native sizing follows the final composer width without forcing a transcript layout.
+  if (t.id === 'chatText' && CSS.supports('field-sizing', 'content') && t.matches('#ccomp .cbar > textarea[rows="1"]')) return;
   const n = t.value.length, nl = t.value.split("\n").length, longer = n >= (t._agLen ?? 0) && nl >= (t._agNl ?? 0); t._agLen = n; t._agNl = nl;
   if (longer && t.style.height && (parseFloat(t.style.height) >= 240 || t.scrollHeight <= t.clientHeight)) return;   // typing on and it still fits: nothing to redo
-  t.style.height = t.id === "chatText" ? "40px" : "36px"; t.style.height = Math.min(240, t.scrollHeight + 2) + "px";   // (collapsing it to measure lays the page out twice: only when it may change)
+  if (t.id === "chatText") {
+    // Measure wrapping without collapsing the focused editor and moving its scroll container.
+    const probe = t.cloneNode(false);
+    Object.assign(probe.style, {position:"absolute", visibility:"hidden", height:"40px", width:getComputedStyle(t).width});
+    probe.placeholder = "";
+    probe.value = t.value;
+    probe.tabIndex = -1;
+    t.after(probe);
+    const height = Math.min(240, probe.scrollHeight + probe.offsetHeight - probe.clientHeight);
+    probe.remove();
+    t.style.height = height + "px";
+    return;
+  }
+  t.style.height = "36px";
+  t.style.height = Math.min(240, t.scrollHeight + 2) + "px";
 }
 

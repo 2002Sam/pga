@@ -38,13 +38,14 @@
     mist: { zh: "山湖晨雾", en: "Misty lake", prefer: "light", zhd: "晨雾山湖做底、毛玻璃卡片，鼠尾草绿、天蓝与雾粉", end: "A mountain lake at dawn behind frosted glass; sage, sky blue and blush" },
     mono: { zh: "终端", en: "Terminal", prefer: "dark", zhd: "等宽字体、直角、荧光绿", end: "Monospace, square corners, phosphor green" },
   };
-  const LOOK0 = { skin: "aurora", accent: "", btn: "", rk: 1, sk: 1, fs: 0, density: "normal", sb: "", glow: true, glass: true, motion: true };
+  const LOOK0 = { skin: "classic", accent: "", btn: "", rk: 1, sk: 1, fs: 0, density: "normal", sb: "", glow: true, glass: true, motion: true };
   function look() { try { return { ...LOOK0, ...JSON.parse(get("pga_look") || "{}") }; } catch { return { ...LOOK0 }; } }
   const uiFont = () => Math.max(10, Math.min(20, Number(get("pga_ui_font")) || 14));
   function applyLook(l = look(), el = document.documentElement) {
     const d = el.dataset, st = el.style, opt = (k, v) => { if (v == null || v === "") delete d[k]; else d[k] = String(v); };
-    d.skin = SKINS[l.skin] ? l.skin : "aurora";
-    d.palette = get("pga_palette") || "earth";
+    opt("wrapCode", l.wrapCode ? "on" : "");
+    d.skin = SKINS[l.skin] ? l.skin : LOOK0.skin;
+    d.palette = get("pga_palette") || "original";
     st.setProperty("--ui-font-scale", String(uiFont() / 14));
     opt("btn", l.btn); opt("sb", l.sb); opt("density", l.density === "normal" ? "" : l.density);
     opt("glow", l.glow ? "" : "off"); opt("glass", l.glass ? "" : "off"); opt("motion", l.motion ? "" : "off");
@@ -155,33 +156,50 @@
 .shell-pop a.lkgo { color: var(--accent); font-weight: 500; }`;
   const st = document.createElement("style"); st.textContent = CSS; document.head.appendChild(st);
 
-  function mount(el) {
+  function mount(el, inline = false, section = "all") {
     if (!el) return;
     el.classList.add("shell");
     el.innerHTML = `<button class="ghost" data-shell="toggle">${L("设置", "Settings")}</button><div class="shell-pop" hidden></div>`;
+    if (inline) el.querySelector("[data-shell]").remove();
     const pop = el.querySelector(".shell-pop");
     const draw = () => {
       const p = pref();
-      pop.innerHTML = `<div class="sl">${L("外观", "Appearance")}</div><div class="sg">${[["dark", L("深色", "Dark")], ["light", L("浅色", "Light")], ["system", L("跟随系统", "System")]]
+      const appearance = `<div class="sl">${L("外观", "Appearance")}</div><div class="sg">${[["dark", L("深色", "Dark")], ["light", L("浅色", "Light")], ["system", L("跟随系统", "System")]]
         .map(([k, n]) => `<button data-theme-pick="${k}" class="${p === k ? "on" : ""}">${n}</button>`).join("")}</div>
         <div class="sl">${L("风格", "Look")}</div><div class="sg wrap">${Object.entries(SKINS).map(([k, x]) => `<button data-skin-pick="${k}" class="${look().skin === k ? "on" : ""}" title="${L(x.zhd, x.end)}">${L(x.zh, x.en)}</button>`).join("")}</div>
+        ${inline ? `<button type="button" data-restore-original>${L("恢复原版外观", "Restore original appearance")}</button>` : ""}
         ${categoryGrid()}
-        ${paletteGrid()}
-        <label class="sl" for="shell-ui-font">${L("页面字体大小", "Interface font size")}</label>
+        ${paletteGrid()}`;
+      const current = look();
+      const preferences = section === "appearance" ? `
+        <div class="sl" id="settingsSpacing">${L("对话间距", "Conversation spacing")}</div>
+        <div class="sg" role="group" aria-labelledby="settingsSpacing">
+          ${[["compact", L("紧凑", "Compact")], ["normal", L("标准", "Standard")], ["roomy", L("宽松", "Roomy")]].map(([key, label]) =>
+            `<button type="button" data-density-pick="${key}" aria-pressed="${current.density === key}">${label}</button>`).join("")}
+        </div>
+        <label class="settings-option"><input type="checkbox" data-reduce-motion ${current.motion ? "" : "checked"}>${L("减少界面动画", "Reduce motion")}</label>
+        <label class="settings-option"><input type="checkbox" data-wrap-code ${current.wrapCode ? "checked" : ""}>${L("对话代码块自动换行", "Wrap code in conversations")}</label>` : "";
+      const fonts = `<label class="sl" for="${el.id || 'shell'}-shell-ui-font">${L("页面字体大小", "Interface font size")}</label>
         <div class="sg" style="align-items:center;gap:6px;padding:6px">
-          <input id="shell-ui-font" data-ui-font type="range" min="10" max="20" step="1" value="${uiFont()}" aria-label="${L('页面字体大小', 'Interface font size')}" style="min-width:0;flex:1">
+          <input id="${el.id || 'shell'}-shell-ui-font" data-ui-font type="range" min="10" max="20" step="1" value="${uiFont()}" aria-label="${L('页面字体大小', 'Interface font size')}" style="min-width:0;flex:1">
           <output data-ui-font-value>${uiFont()}px</output>
           <button data-ui-font-reset>${L('默认', 'Reset')}</button>
         </div>
-        <label class="sl" for="shell-font-size">${L("对话字体大小", "Conversation font size")}</label>
+        <label class="sl" for="${el.id || 'shell'}-shell-font-size">${L("对话字体大小", "Conversation font size")}</label>
         <div class="sg" style="align-items:center;gap:6px;padding:6px">
-          <input id="shell-font-size" data-font-size type="range" min="12" max="24" step="0.5" value="${look().fs || 14.5}" aria-label="${L('对话字体大小', 'Conversation font size')}" style="min-width:0;flex:1">
+          <input id="${el.id || 'shell'}-shell-font-size" data-font-size type="range" min="12" max="24" step="0.5" value="${look().fs || 14.5}" aria-label="${L('对话字体大小', 'Conversation font size')}" style="min-width:0;flex:1">
           <output data-font-value>${look().fs ? look().fs + 'px' : L('默认', 'Default')}</output>
           <button data-font-reset title="${L('恢复默认字号', 'Reset font size')}">${L('默认', 'Reset')}</button>
         </div>
-        <div class="sl">${L("语言", "Language")}</div><div class="sg">${[["zh", "中文"], ["en", "English"]].map(([k, n]) => `<button data-lang-pick="${k}" class="${LANG === k ? "on" : ""}">${n}</button>`).join("")}</div>
+        `;
+      const links = `<div class="sl">${L("语言", "Language")}</div><div class="sg">${[["zh", "中文"], ["en", "English"]].map(([k, n]) => `<button data-lang-pick="${k}" class="${LANG === k ? "on" : ""}">${n}</button>`).join("")}</div>
         <hr><a class="lkgo" href="/${as ? as + "&" : "?"}view=looks">${L("外观社区 · 自由调节…", "Appearance gallery · adjust freely…")}</a><a href="/agents${as}">${L("Agent 与连接", "Agents and connections")}</a><a href="/archive/console${as}">${L("旧的工作台和星空（存档）", "The old workbench and sky (archive)")}</a>`;
+      pop.innerHTML = section === "fonts" ? fonts : preferences + appearance + (section === "all" ? fonts : "") + links;
     };
+    el.addEventListener("change", ({target}) => {
+      if (target.matches("[data-reduce-motion]")) setLook({...look(), motion: !target.checked}, {mode:false});
+      if (target.matches("[data-wrap-code]")) setLook({...look(), wrapCode: target.checked}, {mode:false});
+    });
     el.addEventListener("input", (e) => {
       if (e.target.matches("[data-ui-font]")) {
         set("pga_ui_font", String(Math.max(10, Math.min(20, Number(e.target.value) || 14)))); applyLook();
@@ -194,7 +212,23 @@
     });
     el.addEventListener("click", (e) => {
       const b = e.target.closest("button"); if (!b) return;
-      if (b.dataset.shell) { pop.hidden = !pop.hidden; if (!pop.hidden) draw(); return; }
+      if (b.dataset.densityPick) {
+        setLook({...look(), density:b.dataset.densityPick}, {mode:false});
+        pop.querySelectorAll("[data-density-pick]").forEach(option => option.setAttribute("aria-pressed", String(option === b)));
+        return;
+      }
+      if (b.dataset.shell) {
+        if (el.id === "shell" && typeof window.openPgaSettings === "function") {
+          pop.hidden = true;
+          window.openPgaSettings({ opener: b });
+          return;
+        }
+        pop.hidden = !pop.hidden; if (!pop.hidden) draw(); return;
+      }
+      if (b.hasAttribute("data-restore-original")) {
+        set("pga_palette", "original"); setLook({...LOOK0, fs:look().fs}, {mode:false});
+        window.dispatchEvent(new Event("pga:palette")); draw(); return;
+      }
       if (b.hasAttribute("data-ui-font-reset")) { set("pga_ui_font", "14"); applyLook(); draw(); return; }
       if (b.hasAttribute("data-font-reset")) { setLook({...look(), fs:0}, {mode:false}); draw(); return; }
       if (b.dataset.themePick) { set("pga_theme", b.dataset.themePick); apply(); draw(); window.dispatchEvent(new Event("pga:theme")); return; }
@@ -207,15 +241,43 @@
       if (b.dataset.skinPick) { setLook({ ...look(), skin: b.dataset.skinPick }); draw(); return; }
       if (b.dataset.langPick) { set("pga_lang", b.dataset.langPick); const q = new URLSearchParams(location.search); q.delete("lang"); location.search = q.toString(); }
     });
-    document.addEventListener("click", (e) => { if (!el.contains(e.target)) pop.hidden = true; });
+    if (inline) { pop.hidden = false; draw(); }
+    else document.addEventListener("click", (e) => { if (!el.contains(e.target)) pop.hidden = true; });
   }
   /* you are here: a key, a click, a scroll or coming back to the tab tells PGA, at most every 20 s, so motivations that
      started on their own while you were away pause at once (pga.idle). A test tab (?as=) does not count as you. */
   let seen = 0;
-  const here = () => { const uid = get("pga_uid"); if (Q.get("as") || !uid || Date.now() - seen < 20000) return; seen = Date.now();
+  const here = () => { if (Q.get("as") || Date.now() - seen < 20000) return; const uid = get("pga_uid"); if (!uid) return; seen = Date.now();
     fetch(`/v1/users/${uid}/activity`, { method: "POST" }).then((r) => r.ok && r.json()).then((r) => { if (r?.paused?.length) window.dispatchEvent(new CustomEvent("pga:back", { detail: r.paused })); }).catch(() => {}); };
   ["keydown", "pointerdown", "wheel", "touchstart"].forEach((ev) => addEventListener(ev, here, { passive: true, capture: true }));
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") here(); });
   window.addEventListener("storage", (e) => { if (e.key === "pga_category_palette") window.dispatchEvent(new Event("pga:palette")); if (e.key === "pga_look" || e.key === "pga_palette" || e.key === "pga_ui_font") { applyLook(); if (e.key === "pga_palette") window.dispatchEvent(new Event("pga:palette")); } if (e.key === "pga_theme") apply(); });   // other tabs follow
-  window.PGAShell = { mount, L, LANG, apply, categoryPalette, setConversationArt, looks: { SKINS, LOOK0, look, applyLook, setLook } };
+  const themeApi = {
+    get: pref,
+    set(value) { set("pga_theme", value); apply(); window.dispatchEvent(new Event("pga:theme")); },
+  };
+  const paletteApi = {
+    items: palettes,
+    get: () => document.documentElement.dataset.palette || get("pga_palette") || "original",
+    set(key) { set("pga_palette", key); applyLook(); window.dispatchEvent(new Event("pga:palette")); },
+  };
+  const categoryPaletteApi = {
+    items: categoryPalettes,
+    get: categoryKey,
+    set(key) { set("pga_category_palette", key); window.dispatchEvent(new Event("pga:palette")); },
+  };
+  const uiFontApi = {
+    get: uiFont,
+    set(value) { const next = Math.max(10, Math.min(20, Number(value) || 14)); set("pga_ui_font", String(next)); applyLook(); return next; },
+    reset() { set("pga_ui_font", "14"); applyLook(); return 14; },
+  };
+  const langApi = {
+    get: () => LANG,
+    set(lang) { set("pga_lang", lang); const q = new URLSearchParams(location.search); q.delete("lang"); location.search = q.toString(); },
+  };
+  window.PGAShell = {
+    mount, L, LANG, apply, categoryPalette, setConversationArt, as,
+    theme: themeApi, palette: paletteApi, categoryPaletteInfo: categoryPaletteApi, uiFont: uiFontApi, lang: langApi,
+    looks: { SKINS, LOOK0, look, applyLook, setLook },
+  };
 })();

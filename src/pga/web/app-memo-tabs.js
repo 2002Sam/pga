@@ -18,12 +18,11 @@ async function mtSelect(id){
  const panel=mtShell();let w=MM.wins.find(w=>w.id===id && w.tabbed);
  if(!w){
   const r=await api(`/v1/users/${S.uid}/memos/${id}`);
-  const el=document.createElement('section');el.dataset.mtPage=id;el.className='mt-page';el.innerHTML='<div class="mt-status"><span class="memot"></span><span class="memost"></span></div><div class="memob"></div>';panel.querySelector('.mt-pages').append(el);
+  const el=document.createElement('section');el.dataset.mtPage=id;el.className='mt-page';el.innerHTML='<div class="mt-status"><span class="memot"></span><span class="memost"></span></div><div class="memob"></div><div class="memofoot" hidden></div>';panel.querySelector('.mt-pages').append(el);
   w={id,rev:r.rev,blocks:mmParse(r.text),el,dirty:false,tabbed:true};MM.wins.push(w);memoBody(w);memoHead(w);
   el.addEventListener('input',()=>{clearTimeout(MT.titleTimer);MT.titleTimer=setTimeout(mtDraw,800);});
-  el.addEventListener('click',e=>{const dot=e.target.closest('[data-mdot]');if(dot)memoDotMenu(w,Number(dot.dataset.mdot),dot);const ref=e.target.closest('[data-mref]');if(ref)memoOpenRef(w.blocks[Number(ref.dataset.mref)]);});
  }
- MT.active=id;mtDraw();w.el.querySelectorAll('textarea').forEach(memoFit);
+ MT.active=id;mtDraw();memoSyncWinMentions(w);
 }
 async function pmemoOpen(key, fresh=false){
  if(MT.busy)return;MT.busy=true;

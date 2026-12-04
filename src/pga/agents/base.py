@@ -7,8 +7,9 @@ so workflows can mix them freely.
 
 from __future__ import annotations
 
+import logging
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 READ_ONLY = "read_only"                 # may read the workspace and the web; writes nothing
@@ -80,7 +81,22 @@ class Adapter:
     def run(self, task: AgentTask) -> AgentResult:
         t0 = time.monotonic()
         try:
+            pace = None
+            if self.type in ("codex_local", "hermes_local"):
+                from pga.agents import live, quota_pacing
+                try:
+                    pace = quota_pacing.execution_adjustment(self, task)
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    logging.getLogger(__name__).info("Quota telemetry unavailable for %s: %s", self.name, exc)
+                if pace:
+                    task = replace(task, meta={**task.meta, "effort": pace["effective_effort"]})
+                    if pace["effective_model"] != pace["requested_model"]:
+                        task.meta["model"] = pace["effective_model"]
+                    live.set_extra(task.meta.get("live_id"), "effort", pace["effective_effort"])
             res = self._run(task)
+            if pace:
+                res.data.setdefault("effort", pace["effective_effort"])
+                res.data["quota_pacing"] = pace
         except AgentError as exc:
             res = AgentResult(ok=False, status="FAILED", error=str(exc)[:1000])
         except Exception as exc:  # noqa: BLE001 - an agent failing must never take PGA down

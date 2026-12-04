@@ -44,7 +44,20 @@ def _secret(value, name: str) -> str:
 def cloud_translator(service: str, target: str) -> Iterator[Callable[[str], str]]:
     settings = get_settings()
     with _cloud_client() as client:
-        if service == "Bing":
+        if service == "GoogleWeb":
+            def send(source):
+                response = client.get("https://translate.googleapis.com/translate_a/single",
+                                      params={"client": "gtx", "sl": "auto", "tl": target, "dt": "t", "q": source})
+                data = _response(response, "Google 免密钥翻译")
+                segments = data[0]
+                if (not isinstance(segments, list) or not segments
+                        or any(not isinstance(segment, list) or not segment for segment in segments)):
+                    raise ValueError("Google 未返回有效译文。")
+                parts = [segment[0] for segment in segments]
+                if not all(isinstance(part, str) for part in parts):
+                    raise ValueError("Google 返回的译文格式异常。")
+                return "".join(parts)
+        elif service == "Bing":
             headers = {"Ocp-Apim-Subscription-Key": _secret(settings.azure_translator_key, "PGA_AZURE_TRANSLATOR_KEY")}
             if settings.azure_translator_region:
                 headers["Ocp-Apim-Subscription-Region"] = settings.azure_translator_region

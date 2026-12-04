@@ -25,6 +25,8 @@ services:
     environment:
       PGA_HOST: 0.0.0.0
       PGA_PORT: 8000
+      PGA_MESH_FILE: /home/pga/mesh.yaml
+      PGA_IROH_MESH_FILE: /home/pga/mesh.iroh.yaml
       PGA_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pga}:${POSTGRES_PASSWORD:-pga_change_me}@postgres:5432/${POSTGRES_DB:-pga}
       PGA_LLM_PROVIDER: ${PGA_LLM_PROVIDER:-fake}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
@@ -32,7 +34,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     ports:
-      - "${PGA_PORT:-8000}:8000"
+      - "127.0.0.1:${PGA_PORT:-8000}:8000"
     volumes:
       - pga_workspaces:/data/PGA/workspaces
       - pga_state:/data/PGA/state

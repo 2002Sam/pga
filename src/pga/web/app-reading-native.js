@@ -27,7 +27,7 @@ function readingNativeIntersect(a,b) {
 // a pinned conversation/document above them. Send only the unobscured area.
 function readingNativeOcclusion(clip,anchor,doc) {
   let parts=[clip];
-  for(const cover of doc.querySelectorAll('.st-screen-pinned, #pgaFilePanel, #managerPanel, #stlist, #stmoremenu')){
+  for(const cover of doc.querySelectorAll('.st-screen-pinned, #ntbox .ntc, #pgaFilePanel, #managerPanel, #stlist, #stmoremenu')){
     if(cover.contains(anchor)||anchor.contains(cover))continue;
     const box=cover.getBoundingClientRect(),overlap=readingNativeIntersect(clip,box);
     if(!overlap.width||!overlap.height)continue;
@@ -112,6 +112,12 @@ window.readingNativeState = function(state) {
     }
     return true;
   }
+  if (state.event === 'pinPage') {
+    const el = window.readingNativeStageTarget(state.id);
+    const node = el && stWins().find(n => n.el === el);
+    if (node && S.view === 'stage') stPinToggle(node);
+    return true;
+  }
   if (state.event === 'pageSize') {
     const el = window.readingNativeStageTarget(state.id);
     const node = el && ST.nodes.find(n => n.el === el);
@@ -127,12 +133,7 @@ window.readingNativeState = function(state) {
   if(state.open){
     let url;try{url=new URL(state.open);}catch{return true;}
     if(!/^https?:$/.test(url.protocol)||url.username||url.password)return true;
-    if (readingPDFSource(url.href)) {
-      // readingOpen coalesces pending opens for this exact source and parent.
-      readingOpen(url.href,true,{key:r.info.key},r.info.uid||owner.S?.uid||S.uid);
-    } else {
-      readingNativeCommand(state.id,'navigate',{url:url.href});
-    }
+    readingOpen(url.href,true,{key:r.info.key},r.info.uid||owner.S?.uid||S.uid);
     return true;
   }
   if(state.event==='document'){

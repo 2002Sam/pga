@@ -27,7 +27,7 @@ class Paragraph(BaseModel):
 class ReaderTranslation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     engine: Literal["builtin"] = "builtin"
-    service: Literal["Local", "Bing", "Google", "Youdao"] = "Local"
+    service: Literal["GoogleWeb", "Local", "Bing", "Google", "Youdao"] = "GoogleWeb"
     target: Literal["zh-CN", "en"] = "zh-CN"
     title: str = Field(default="", max_length=500)
     blocks: list[Paragraph] = Field(min_length=1, max_length=6)
@@ -43,9 +43,9 @@ class ReaderTranslation(BaseModel):
 
 def translate(rt, user, body: ReaderTranslation) -> list[dict]:
     body = ReaderTranslation.model_validate(body.model_dump())
-    # Keep the old reader key. A service switch affects only text with no saved translation.
+    # A previous provider's translation must not mask a service change.
     keys = {b.text: hashlib.sha256(json.dumps(
-        ["reader", str(user.id), body.target, b.text], ensure_ascii=False
+        ["reader-v2", str(user.id), body.service, body.target, b.text], ensure_ascii=False
     ).encode()).hexdigest() for b in body.blocks}
     session = rt.session
 

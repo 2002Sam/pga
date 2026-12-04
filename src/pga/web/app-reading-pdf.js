@@ -19,6 +19,7 @@ async function readingPDF(r, url) {
   r.pdf=await task.promise;
   r.chatButton.hidden=false;
   if (r.dead) return;
+  readingFileActionsSync(r);
   readingPDFChrome(r,!r.slides);
   r.pdfTools?.remove();
   const bar=r.pdfTools=readerElement('div','reading-pdf-tools');

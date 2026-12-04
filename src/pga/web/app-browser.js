@@ -109,7 +109,7 @@ window.pgaBrowserState = function (state) {
     if (FILE_PANEL.active === en.id && !FILE_PANEL.host.hidden) fpClickWidth(state.clicks);
     return;
   }
-  if (state.open) { openPgaBrowser(state.open, en.uid, en.origin); return; }
+  if (state.open) { openPgaUrl(state.open, en.uid, false, en.origin); return; }
   if (state.action) {
     if (state.action === 'address') { en.address.focus(); en.address.select(); }
     else if (state.action === 'close') fpClose(en.id);
@@ -129,7 +129,16 @@ window.pgaBrowserState = function (state) {
     panel.querySelector('.fp-sr').textContent = state.url ? new URL(state.url).hostname : '';
   }
 };
-document.addEventListener('click', e => { if (e.target.closest?.('[data-browser-new]')) { window.stMoreClose?.(); openPgaBrowser(); } });
+document.addEventListener('click', e => { if (e.target.closest?.('[data-browser-new]')) { window.stMoreClose?.();
+  const origin = fpCaptureOrigin();
+  const box = modal(`<form><label>${L('网页地址','Page address')} <input required name="address" autocomplete="url"></label> <button>${L('打开新页面','Open new page')}</button></form>`);
+  const input = box.querySelector('input'); input.focus();
+  box.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    const url = fpBrowserURL(input.value);
+    if (!url) { toast(L('请输入有效的网址','Enter a valid address')); return; }
+    box.remove(); openPgaUrl(url, S.uid, false, origin);
+  }; } });
 document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'l' && !FILE_PANEL.host?.hidden && fpActive()?.browser) {
     e.preventDefault(); e.stopPropagation(); fpActive().address.focus(); fpActive().address.select();

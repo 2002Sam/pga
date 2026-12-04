@@ -11,7 +11,7 @@ function readingPDFParagraphBlocks(blocks,items,viewport,lib) {
     if(t[0]<=0||Math.abs(t[1])>.001)continue;
     const em=Math.hypot(t[2],t[3]),prev=lines.at(-1);
     if(!prev||Math.abs(t[5]-prev.y)>Math.max(prev.em,em)*.55){
-      lines.push({index,y:t[5],em,text:run.str});
+      lines.push({index,x:t[4],y:t[5],em,text:run.str});
     }else if(em>prev.em){
       prev.y=t[5];prev.em=em;
     }
@@ -25,7 +25,12 @@ function readingPDFParagraphBlocks(blocks,items,viewport,lib) {
   const leading=spacing[Math.floor(spacing.length/2)]||1.2;
   for(let i=1;i<lines.length;i++){
     const line=lines[i],prev=lines[i-1];
-    if((line.y-prev.y)>Math.max(1.45,leading*1.3)*Math.max(line.em,prev.em) ||
+    // In justified columns the only paragraph marker may be a first-line indent.
+    const next=lines[i+1],indent=line.x-prev.x;
+    const indented=next && line.y>prev.y && next.y>line.y &&
+      next.y-line.y<line.em*1.9 && indent>=line.em*.6 && indent<=line.em*3 &&
+      Math.abs(next.x-prev.x)<line.em*.4;
+    if(indented || (line.y-prev.y)>Math.max(1.45,leading*1.3)*Math.max(line.em,prev.em) ||
        /^[•●▪]/u.test(line.text.trimStart()))breaks.add(line.index);
   }
   const ids=new Map(blocks.map(b=>[b.indices[0],b.id]));
@@ -51,24 +56,6 @@ function readingPDFCanPause(before,after) {
     !/^(?:[\p{Ll},，=+−]|min\b|max\b|where\b)/u.test(after.trimStart()) &&
     !/^(?:min|max)\s|^\p{L}\s*=/u.test(before);
 }
-function readingPDFGroupCut(blocks,total,final) {
-  if(total<=220||(!final&&total<=300))return 0;
-  let sum=0,cut=0,best=Infinity;
-  for(let i=1;i<blocks.length;i++){
-    const prev=blocks[i-1],next=blocks[i];
-    sum+=prev.readLength;
-    if(!prev.sectionSlot || !readingPDFCanPause(prev.text,next.text))continue;
-    const tail=total-sum;
-    if(tail<40 || (total<=300 && Math.min(sum,tail)<100))continue;
-    const newTopic=/^(?:[A-Z][\p{L}–-]*\s+){1,6}[\p{L}–-]+\.\s+\p{Lu}/u.test(next.text);
-    const sizePenalty=Math.max(0,120-sum)*3+Math.max(0,sum-300)*3;
-    const tailPenalty=Math.max(0,100-tail);
-    const score=Math.abs(sum-185)+sizePenalty+tailPenalty-(newTopic?85:0);
-    if(score<best){cut=i;best=score;}
-  }
-  return cut;
-}
-
 // Reserve slots at safe paragraph endings. Only the selected group endings
 // contain translations. The original rows retain their selection and retry IDs.
 function readingPDFSectionParts(blocks) {
@@ -85,7 +72,7 @@ function readingPDFSectionParts(blocks) {
     for(let i=0;i<part.blocks.length;i++){
       const block=part.blocks[i],next=part.blocks[i+1];
       block.readLength=readingPDFReadLength(block.text);
-      if(!next||readingPDFCanPause(block.text,next.text))block.sectionSlot=readerElement('section');
+      if(block.readLength>=50||!next||readingPDFReadLength(next.text)>=50||readingPDFCanPause(block.text,next.text))block.sectionSlot=readerElement('section');
     }
   }
   return parts;
@@ -98,24 +85,27 @@ function readingPDFIndexSections(r) {
     slot.setAttribute('aria-label',index.title ? index.title+' · 译文' : '本页译文');
     for(const block of group){slot.append(block.row);index.length-=block.readLength;}
   }
-  function flush(final){
-    let cut;
-    while((cut=readingPDFGroupCut(index.blocks,index.length,final)))show(cut);
-    if(final&&index.blocks.length){show(index.blocks.length);index.length=0;}
+  function flush(){
+    if(index.blocks.length)show(index.blocks.length);
+    index.length=0;
   }
   while(index.page<=r.pdf.numPages){
     const page=r.pdfTextPages.get(index.page);
     if(!page.ready&&!page.error)break;
     if(page.error){
-      flush(true);index.title='';
+      flush();index.title='';
     }else{
       for(const part of page.sectionParts){
-        if(part.heading){flush(true);index.title=part.heading;}
-        for(const block of part.blocks){index.blocks.push(block);index.length+=block.readLength;}
-        flush(false);
+        if(part.heading){flush();index.title=part.heading;}
+        for(const block of part.blocks){
+          if(block.readLength>=50)flush();
+          index.blocks.push(block);
+          index.length+=block.readLength;
+          if(index.length>=50 && block.sectionSlot)flush();
+        }
       }
       // A document with no recognized heading still has a readable page unit.
-      if(!index.title||index.page===r.pdf.numPages)flush(true);
+      if(!index.title||index.page===r.pdf.numPages)flush();
     }
     index.page++;
   }

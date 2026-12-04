@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from pga.config import LLMPolicy
 
@@ -74,9 +75,29 @@ class AnthropicProvider:
             client = anthropic.Anthropic(api_key=api_key, base_url=base_url) if base_url else anthropic.Anthropic(api_key=api_key)
         self._client = client
 
+    def model_options(self, configured: list[str]) -> list[dict]:
+        import anthropic
+        try:
+            page = self._client.with_options(timeout=5, max_retries=0).models.list(limit=100)
+            result = []
+            for item in page:
+                if getattr(item, "lifecycle", "") == "retired":
+                    continue
+                caps = getattr(item, "capabilities", None)
+                effort = getattr(caps, "effort", None)
+                levels = [k for k, v in effort.model_dump().items() if isinstance(v, dict) and v.get("supported")] if effort and effort.supported else []
+                result.append({"id": item.id, "label": item.display_name, "efforts": levels, "images": False})
+            if result:
+                return result
+        except anthropic.APIError:
+            pass
+        return [{"id": mid, "label": mid, "efforts": [], "images": False} for mid in configured]
+
     def complete(self, *, model: str, system: str, messages: list[dict[str, str]],
-                 max_tokens: int, temperature: float | None) -> LLMResult:
+                 max_tokens: int, temperature: float | None, effort: str | None = None) -> LLMResult:
         kwargs: dict[str, Any] = {"model": model, "max_tokens": max_tokens, "messages": messages}
+        if effort:
+            kwargs["output_config"] = {"effort": effort}
         if system:
             kwargs["system"] = system
         if temperature is not None:
@@ -107,6 +128,7 @@ class OpenAICompatibleProvider:
             client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout_s,
                                   headers={"Authorization": f"Bearer {api_key}"})
         self.name = name
+        self.hostname = urlsplit(base_url).hostname or ""
         self._client = client
         self._sleep = time.sleep
 
@@ -128,10 +150,54 @@ class OpenAICompatibleProvider:
         import httpx
         return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
 
+    def _effort_params(self, model: str) -> dict[str, dict]:
+        # These are wire formats of specific deployments; OpenAI-compatible
+        # endpoints do not all interpret a reasoning_effort field the same way.
+        host = self.hostname
+        if host == "api.deepseek.com" and model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"):
+            return {v: {"reasoning_effort": v} for v in ("none", "low", "high", "max")}
+        if host in ("api.moonshot.cn", "api.moonshot.ai") and model == "kimi-k2.5":
+            return {"off": {"thinking": {"type": "disabled"}}, "on": {"thinking": {"type": "enabled"}}}
+        if host in ("api.z.ai", "open.bigmodel.cn") and model in ("glm-4.6", "glm-4.7", "glm-5", "glm-5.1"):
+            return {"off": {"thinking": {"type": "disabled"}}, "on": {"thinking": {"type": "enabled"}}}
+        if host in ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com") and model in (
+                "qwen3.5-plus", "qwen3.5-flash", "qwen3.6-plus", "qwen3.6-flash"):
+            return {"off": {"enable_thinking": False}, "on": {"enable_thinking": True}}
+        if host == "api.openai.com":
+            levels = {"gpt-5": ("minimal", "low", "medium", "high"), "gpt-5-mini": ("minimal", "low", "medium", "high"),
+                      "gpt-5.1": ("none", "low", "medium", "high"), "gpt-5.2": ("none", "low", "medium", "high", "xhigh")}
+            return {v: {"reasoning_effort": v} for v in levels.get(model, ())}
+        return {}
+
+    def model_options(self, configured: list[str]) -> list[dict]:
+        import httpx
+        ids = list(configured)
+        try:
+            response = self._client.get("/models", timeout=5)
+            response.raise_for_status()
+            advertised = [m["id"] for m in response.json().get("data", []) if isinstance(m.get("id"), str)]
+            offered = [mid for mid in advertised if mid in ids or self._effort_params(mid)]
+            if offered:
+                ids = list(dict.fromkeys(offered))
+        except (httpx.HTTPError, ValueError):
+            pass
+        return [{"id": mid, "label": mid, "efforts": list(self._effort_params(mid)), "images": False,
+                 "default_effort": "high" if self.hostname == "api.deepseek.com" and self._effort_params(mid) else None} for mid in ids]
+
+    def _apply_model_options(self, body: dict, effort: str | None) -> None:
+        if self.hostname == "api.openai.com" and body["model"].startswith("gpt-5"):
+            body["max_completion_tokens"] = body.pop("max_tokens")
+        if effort:
+            params = self._effort_params(body["model"]).get(effort)
+            if params is None:
+                raise LLMError(f"{self.name}: {body['model']} does not support effort {effort}")
+            body.update(params)
+
     def complete(self, *, model: str, system: str, messages: list[dict[str, str]],
-                 max_tokens: int, temperature: float | None) -> LLMResult:
+                 max_tokens: int, temperature: float | None, effort: str | None = None) -> LLMResult:
         body: dict[str, Any] = {"model": model, "max_tokens": max_tokens,
                                 "messages": ([{"role": "system", "content": system}] if system else []) + messages}
+        self._apply_model_options(body, effort)
         if temperature is not None:
             body["temperature"] = temperature
         for attempt in range(self.RETRIES + 1):
@@ -158,17 +224,19 @@ class OpenAICompatibleProvider:
                          model=data.get("model") or model, provider=self.name, tier=-1)
 
     def stream(self, *, model: str, system: str, messages: list[dict[str, str]], max_tokens: int,
-               temperature: float | None, on_delta: Callable[[str], None]) -> LLMResult:
+               temperature: float | None, on_delta: Callable[[str], None],
+               on_thinking: Callable[[str], None] | None = None, effort: str | None = None) -> LLMResult:
         """Same as complete(), but the text arrives piece by piece (server-sent events) and each piece is passed
         to `on_delta` as it comes — the agent chat shows the answer flowing."""
         body: dict[str, Any] = {"model": model, "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True},
                                 "messages": ([{"role": "system", "content": system}] if system else []) + messages}
+        self._apply_model_options(body, effort)
         if temperature is not None:
             body["temperature"] = temperature
         parts: list[str] = []
         for attempt in range(self.RETRIES + 1):         # asked again only while nothing has been shown yet
             try:
-                return self._stream_once(body, model, on_delta, parts)
+                return self._stream_once(body, model, on_delta, parts, on_thinking=on_thinking)
             except _Retry as r:
                 if attempt >= self.RETRIES or parts:
                     raise LLMError(r.message) from r
@@ -181,7 +249,8 @@ class OpenAICompatibleProvider:
                 self._wait(attempt)
         raise LLMError(f"{self.name}: no answer")
 
-    def _stream_once(self, body: dict, model: str, on_delta: Callable[[str], None], parts: list[str]) -> LLMResult:
+    def _stream_once(self, body: dict, model: str, on_delta: Callable[[str], None], parts: list[str],
+                     *, on_thinking: Callable[[str], None] | None = None) -> LLMResult:
         usage: dict = {}
         used_model = model
         with self._client.stream("POST", "/chat/completions", json=body) as resp:
@@ -202,7 +271,11 @@ class OpenAICompatibleProvider:
                 used_model = chunk.get("model") or used_model
                 usage = chunk.get("usage") or usage
                 for ch in chunk.get("choices") or []:
-                    piece = (ch.get("delta") or {}).get("content") or ""
+                    delta = ch.get("delta") or {}
+                    reason = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if reason and on_thinking is not None:
+                        on_thinking(reason)
+                    piece = delta.get("content") or ""
                     if piece:
                         parts.append(piece)
                         on_delta(piece)
@@ -306,10 +379,18 @@ class GeminiCLIProvider:
             cmd += ["-m", model]
         if self.extra_args:
             cmd += self.extra_args
+        from pathlib import Path
+        import re as _re
         from pga.agents.adapters import cli_env
         env = cli_env(self.binary)
+        env.setdefault("TERM", "xterm-256color")
+        env.setdefault("GEMINI_CLI_TRUST_WORKSPACE", "true")
         if self.api_key:
             env["GEMINI_API_KEY"] = self.api_key
+        elif not env.get("GEMINI_API_KEY") and not env.get("GOOGLE_GENAI_USE_VERTEXAI"):
+            gemini_dir = Path.home() / ".gemini"
+            if (gemini_dir / "oauth_creds.json").exists() or (gemini_dir / "google_accounts.json").exists():
+                env.setdefault("GOOGLE_GENAI_USE_GCA", "true")
         try:
             proc = self._run(cmd, input=self.render(system, messages), capture_output=True, text=True,
                              timeout=self.timeout_s, env=env, cwd=self._cwd)
@@ -317,7 +398,12 @@ class GeminiCLIProvider:
             raise LLMError(f"the `{self.binary}` CLI is not installed; install official Gemini CLI (`npm install -g @google/gemini-cli`)") from exc
         except subprocess.TimeoutExpired as exc:
             raise LLMError(f"gemini CLI timed out after {self.timeout_s:.0f}s") from exc
-        stdout, stderr = (proc.stdout or "").strip(), (proc.stderr or "").strip()
+        stdout = (proc.stdout or "").strip()
+        stderr = _re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", proc.stderr or "").strip()
+        stderr = _re.sub(r"Warning: 256-color support not detected\.[^\n]*\n?", "", stderr).strip()
+        combined_err = f"{stderr}\n{stdout}"
+        if proc.returncode != 0 and ("no longer supported for Gemini Code Assist for individuals" in combined_err or "UNSUPPORTED_CLIENT" in combined_err):
+            raise LLMError("Google 已停止个人账号在 Gemini CLI 的 OAuth 登录。请填写 GEMINI_API_KEY（Google AI Studio），或切换到上方「Antigravity CLI（Neon / Carbon）」通道使用个人 Google 登录。")
         if proc.returncode != 0 and not stdout:
             raise LLMError(f"gemini CLI exited {proc.returncode}: {stderr[:300]}")
         tokens_in, tokens_out, used_model, text = 0, 0, model, stdout
@@ -345,12 +431,90 @@ class GeminiCLIProvider:
                          model=used_model or model, provider=self.name, tier=-1)
 
 
+class AntigravityCLIProvider:
+    """Runs each call through the official Antigravity CLI (`agy -p ... --output-format json`),
+    supporting Gemini 4 Neon / Gemini 4 Carbon and other models available to the user's Antigravity plan."""
+
+    name = "antigravity_cli"
+
+    def __init__(self, binary: str | None = None, api_key: str | None = None, timeout_s: float = 600.0,
+                 run: Callable[..., subprocess.CompletedProcess] | None = None,
+                 extra_args: list[str] | None = None):
+        from pga.agents.adapters import find_cli_binary
+        self.binary = find_cli_binary(binary, "agy") or binary or "agy"
+        self.api_key = api_key
+        self.timeout_s = timeout_s
+        self._run = run or subprocess.run
+        self.extra_args = list(extra_args or [])
+        self._cwd = tempfile.mkdtemp(prefix="pga-agy-")
+
+    def complete(self, *, model: str, system: str, messages: list[dict[str, str]],
+                 max_tokens: int, temperature: float | None) -> LLMResult:
+        import re as _re
+        from pga.agents.adapters import cli_env
+        from pga.llm.antigravity import has_embedded_effort, is_orchestrator, model_id
+        model = model_id(model)
+        rendered = GeminiCLIProvider.render(system, messages)
+        use_stdin = len(rendered) > 32_000
+        cmd = [self.binary, "-p", "Answer the request given on standard input." if use_stdin else rendered,
+               "--output-format", "json"]
+        if model:
+            cmd += ["--model", model]
+        if self.extra_args:
+            cmd += self.extra_args
+        if has_embedded_effort(model) and not is_orchestrator(model):
+            cmd += ["--effort", model.rpartition("-")[2]]
+        env = cli_env(self.binary)
+        if self.api_key:
+            env["GEMINI_API_KEY"] = self.api_key
+        try:
+            proc = self._run(cmd, input=rendered if use_stdin else "", capture_output=True, text=True,
+                             timeout=self.timeout_s, env=env, cwd=self._cwd)
+        except FileNotFoundError as exc:
+            raise LLMError(f"the `{self.binary}` CLI is not installed; install Antigravity CLI (`curl -fsSL https://antigravity.google/cli/install.sh | bash`)") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise LLMError(f"antigravity CLI timed out after {self.timeout_s:.0f}s") from exc
+        stdout = (proc.stdout or "").strip()
+        stderr = _re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", proc.stderr or "").strip()
+        if proc.returncode != 0 and not stdout:
+            raise LLMError(f"antigravity CLI exited {proc.returncode}: {stderr[:300]}")
+        tokens_in, tokens_out, used_model, text = 0, 0, model, stdout
+        data = None
+        try:
+            data = json.loads(stdout)
+        except json.JSONDecodeError:
+            for line in reversed(stdout.splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    try:
+                        data = json.loads(line)
+                        break
+                    except json.JSONDecodeError:
+                        continue
+        if isinstance(data, dict):
+            if data.get("error"):
+                err = data["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise LLMError(f"antigravity CLI error: {str(msg)[:300]}")
+            text = str(data.get("response") or data.get("result") or data.get("text") or "").strip()
+            used_model = str(data.get("model") or used_model or model)
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+            if usage:
+                tokens_in = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
+                tokens_out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
+        if proc.returncode != 0 and not text:
+            raise LLMError(f"antigravity CLI exited {proc.returncode}: {(stderr or stdout)[:300]}")
+        return LLMResult(text=text, input_tokens=tokens_in, output_tokens=tokens_out,
+                         model=used_model or model, provider=self.name, tier=-1)
+
+
 @dataclass
 class FakeCall:
     model: str
     system: str
     messages: list[dict[str, str]]
     max_tokens: int
+    effort: str | None = None
 
 
 @dataclass
@@ -365,8 +529,8 @@ class FakeProvider:
     name: str = "fake"
 
     def complete(self, *, model: str, system: str, messages: list[dict[str, str]],
-                 max_tokens: int, temperature: float | None) -> LLMResult:
-        self.calls.append(FakeCall(model, system, messages, max_tokens))
+                 max_tokens: int, temperature: float | None, effort: str | None = None) -> LLMResult:
+        self.calls.append(FakeCall(model, system, messages, max_tokens, effort))
         if self.handler:
             text = self.handler(system, messages)
         else:
@@ -448,4 +612,6 @@ def build_provider(name: str, api_key: str | None = None, base_url: str | None =
         return ClaudeCLIProvider()
     if name == "gemini_cli":
         return GeminiCLIProvider(api_key=api_key)
+    if name == "antigravity_cli":
+        return AntigravityCLIProvider(api_key=api_key)
     raise ValueError(f"unknown LLM provider {name!r}")

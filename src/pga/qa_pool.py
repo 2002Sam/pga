@@ -1,4 +1,4 @@
-"""Worker identities for a category's Q&A and execution feeds. Only presentation queries span workers."""
+"""Worker identities for a category's conversation feed. Only presentation queries span workers."""
 import re
 import uuid
 
@@ -6,8 +6,13 @@ from sqlalchemy import and_, or_
 
 from pga.db.models import AgentRun
 
-_SUMMARY = re.compile(r'chat:summary-([0-9a-f]{20})-(qa|execute)')
-_WORKER = re.compile(r'chat:mt-([0-9a-f]{20})-(qa|execute)-([0-9a-f]{32})')
+_SUMMARY = re.compile(r'chat:summary-([0-9a-f]{20})-(all|qa|execute)')
+_WORKER = re.compile(r'chat:mt-([0-9a-f]{20})-(all|qa|execute)-([0-9a-f]{32})')
+FEED_TITLE = '对话总集'
+
+
+def is_feed(key: str | None) -> bool:
+    return bool(_SUMMARY.fullmatch(key or ''))
 
 
 def worker_prefix(summary):
@@ -21,13 +26,24 @@ def summary_of(worker):
 
 
 def public_key(key):
-    return summary_of(key) or key
+    summary = _SUMMARY.fullmatch(summary_of(key) or key or '')
+    return f'chat:summary-{summary[1]}-all' if summary else key
+
+
+def feed_keys(key):
+    """Storage keys of the unified feed, including both historical formats."""
+    match = _SUMMARY.fullmatch(key or '')
+    if not match:
+        return ()
+    return tuple(f'chat:summary-{match[1]}-{suffix}' for suffix in ('all', 'qa', 'execute'))
 
 
 def feed_filter(key):
     conversation = AgentRun.data['conversation'].as_string()
-    prefix = worker_prefix(key)
-    return or_(conversation == key, conversation.startswith(prefix)) if prefix else thread_filter(key)
+    keys = feed_keys(key)
+    if not keys:
+        return thread_filter(key)
+    return or_(conversation.in_(keys), *(conversation.startswith(worker_prefix(k)) for k in keys))
 
 
 def turn_thread(conversation, run_id):

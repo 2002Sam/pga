@@ -4,7 +4,7 @@
    You work on one page at a time. The one you are on is the live stage (pga_st4, as before) and is saved back to its
    page as you go; switching puts it away and lays out another. A conversation may stand on several pages. */
 
-const PG = { list: [], cur: localStorage.getItem("pga_page_cur") || null, ready: false, sig: "", pending: new Map(), restoreTimers: new Map(), markReadings: new WeakMap() };
+const PG = { list: [], cur: null, ready: false, sig: "", pending: new Map(), restoreTimers: new Map(), markReadings: new WeakMap() };
 window.PG = PG;
 const pgUrl = (id) => `/v1/users/${S.uid}/pages` + (id ? "/" + encodeURIComponent(id) : "");
 const pgCur = () => PG.list.find((p) => p.id === PG.cur) || null;
@@ -59,14 +59,17 @@ function pgSnap() {                                 // the stage as it stands, e
   for (const n of stWins()) if (!n.pad && n.key) { const p = pgProg(n, recent); if (p) n.prog = p; }
   const a = $("#starena");
   return { v: 5, nodes: ST.nodes.map(({ max, sent, run, runAt, done, el, _pgRestoring, _stageSuspended, ...n }) => JSON.parse(JSON.stringify(n))),
-    ws: JSON.parse(JSON.stringify(ST.ws || {})), view: { groupFold: ST.groupFold || {}, groupSolo: ST.groupSolo || null, sl: Math.round(a?.scrollLeft || 0), focus: ST.focus, list: !!ST.listOpen, listTop: $("#stli")?.scrollTop || 0 } };
+    ws: JSON.parse(JSON.stringify(ST.ws || {})), view: { groupFold: ST.groupFold || {}, groupSolo: ST.groupSolo || null,
+      foldCatIds: structuredClone(ST.foldCatIds || {}), foldAllIds: [...(ST.foldAllIds || [])],
+      timeManualOrder: !!ST.timeManualOrder,
+      sl: Math.round(a?.scrollLeft || 0), focus: ST.focus } };
 }
 
 /* A synchronous, tab-local checkpoint survives refresh even if the final PUT is cancelled. */
 const pgLocalKey = () => `pga:scroll:${S.uid}:${PG.cur}`;
-function pgLocalSave(snap = pgSnap()) {
+function pgLocalSave(snap = pgSnap(), serialized) {
   if (!PG.cur) return;
-  try { sessionStorage.setItem(pgLocalKey(), JSON.stringify(snap)); } catch {}
+  try { sessionStorage.setItem(pgLocalKey(), serialized ?? JSON.stringify(snap)); } catch {}
 }
 function pgScheduleCheckpoint() {
   clearTimeout(PG.scrollTimer);
@@ -75,7 +78,7 @@ function pgScheduleCheckpoint() {
   PG.scrollTimer = setTimeout(() => {
     PG.scrollTimer = null;
     const save = () => { if (generation !== PG.scrollGeneration) return; PG.scrollIdle = null;
-      if (S.stageMotion) { pgScheduleCheckpoint(); return; }
+      if (S.stageMotion || globalThis.liveInputDelay?.()) { pgScheduleCheckpoint(); return; }
       if (PG.ready) pgLocalSave(); };
     if (window.requestIdleCallback) PG.scrollIdle = window.requestIdleCallback(save, {timeout:1500});
     else save();
@@ -102,9 +105,9 @@ async function pgSaveCur(force) {                   // the page you are on, save
   clearTimeout(PG.t); PG.t = null;
   // A snapshot measures reading positions inside every mounted conversation.
   // Defer automatic saves while panning; explicit saves/page exit still flush.
-  if (!force && S.stageMotion) { PG.t = setTimeout(() => pgSaveCur(), 700); return; }
+  if (!force && (S.stageMotion || globalThis.liveInputDelay?.())) { PG.t = setTimeout(() => pgSaveCur(), 700); return; }
   const snap = pgSnap(), sig = JSON.stringify(snap);
-  pgLocalSave(snap);
+  pgLocalSave(snap, sig);
   if (!force && sig === PG.sig) return; PG.sig = sig;
   try { await pgPut(PG.cur, { snap }); pgBtn(); } catch (e) { PG.sig = ""; console.warn("page save", e); }
 }
@@ -123,17 +126,20 @@ function pgApply(snap) {
   ST.drag = ST.rz = ST.pan = ST.wire = null; ST.shift = null; document.querySelector(".stmenu")?.remove();
   ST.spaceRight = 0;                               // blank pulled past either end is not part of a page
   ST.nodes = snap?.nodes || []; ST.ws = snap?.ws || {}; PG.pending.clear();
+  const normalized = typeof stNormalizeStageNodes === "function" ? stNormalizeStageNodes(ST.nodes, snap?.view?.focus) : { changed: false, remap: new Map() };
   for (const n of stWins()) { delete n.done; delete n.run;
     const key = n.file ? JSON.stringify([n.file.uid, n.file.path, !!n.file.web]) : n.key || (n.pad ? "pad" : ""), el = document.querySelector(`.stnode[data-nid="${n.id}"]`);
     if (was.has(n.id) && was.get(n.id) !== key) el?.remove();               // the same place, another conversation: a fresh window
     if (!n.pad && !n.file && n.prog) PG.pending.set(n.id, n.prog); }
   if (!ST.nodes.some((n) => n.pad)) stPadOut();                              // the notepad is not on this page: it waits, kept
-  const v = snap?.view || {}; ST.groupFold = v.groupFold || {}; ST.groupSolo = v.groupSolo || null;
-  ST.focus = stWins().some((w) => w.id === v.focus) ? v.focus : stWins().find((w) => !w.pad)?.id || stWins()[0]?.id || null;
-  if (typeof stDropToggle === "function" && !!v.list !== !!ST.listOpen) stDropToggle(!!v.list);
-  _stSavePG(); stRender(); stContexts(); stListItems?.(); stMap?.();
+  const v = snap?.view || {}; ST.groupFold = v.groupFold || {}; ST.groupSolo = ST.groupSolo || v.groupSolo || null;
+  ST.foldCatIds = {...v.foldCatIds}; ST.foldAllIds = [...(v.foldAllIds || [])];
+  ST.timeManualOrder = !!v.timeManualOrder;
+  const wantedFocus = normalized.remap.get(v.focus) || v.focus;
+  ST.focus = stWins().some((w) => w.id === wantedFocus) ? wantedFocus : stWins().find((w) => !w.pad)?.id || stWins()[0]?.id || null;
+  _stSavePG(); if (normalized.changed && PG.ready && !PG.t) PG.t = setTimeout(() => pgSaveCur(), 500); stRender(); stContexts(); stListItems?.(); stMap?.();
   pgKick();
-  requestAnimationFrame(() => { const a = $("#starena"); if (!a) return; const sl = Math.max(0, (v.sl || 0) - (v.spaceLeft || 0)); if (sl + a.clientWidth > a.scrollWidth) stGrow?.(sl + a.clientWidth); a.scrollLeft = sl; const list = $("#stli"); if (list) list.scrollTop = v.listTop || 0; stMap?.(); if (typeof stPmRestored === "function") stPmRestored(); });
+  requestAnimationFrame(() => { const a = $("#starena"); if (!a) return; const sl = Math.max(0, (v.sl || 0) - (v.spaceLeft || 0)); if (sl + a.clientWidth > a.scrollWidth) stGrow?.(sl + a.clientWidth); a.scrollLeft = sl; stMap?.(); if (typeof stPmRestored === "function") stPmRestored(); });
 }
 function pgKick() {                                // windows already loaded (kept across the switch, or loaded before the pages came in): no load to wait for
   for (const n of stWins()) { const f = n.el?.querySelector("iframe"); try { if (PG.pending.has(n.id) && f?.contentDocument?.readyState === "complete" && f.contentDocument.querySelector("#cdlg")) pgRestore(n, f); } catch {} }
@@ -221,10 +227,11 @@ async function pgGo(id) {
   if (id === PG.cur) return;
   if (typeof stFileCanClose === "function" && stWins().some(n => n.file && !stFileCanClose(n))) return;
   await pgSaveCur(true);
+  if (await pgRouteDevice(id)) return;
   let p; try { p = await api(pgUrl(id)); } catch (e) { toast(L("打不开这个页面：", "Could not open the page: ") + e.message); return; }
-  PG.cur = id; localStorage.setItem("pga_page_cur", id); PG.sig = "";
+  PG.cur = id; store.set(pgSelectionKey(), id); PG.sig = "";
   pgApply(p.snap); PG.sig = JSON.stringify(ST.nodes) + JSON.stringify(ST.ws);
-  pgBtn(); pgPanelDraw(); toast(L(`已切到「${pgName(p)}」`, `Now on “${pgName(p)}”`));
+  pgBtn(); pgPanelDraw();
 }
 const pgId = () => Math.random().toString(36).slice(2, 10);
 function pgNextName() { const ns = PG.list.map((p) => Number((/^(?:页面|Page) (\d+)$/.exec(p.name) || [])[1] || 0)); return L(`页面 ${Math.max(0, ...ns) + 1}`, `Page ${Math.max(0, ...ns) + 1}`); }
@@ -303,10 +310,11 @@ function pgPanel(btn) {
   m.style.left = Math.max(8, Math.min(b.left, innerWidth - 480)) + "px"; if (btn.closest('.map-bottom')) m.style.bottom = (innerHeight - b.top + 6) + 'px';
   else m.style.top = b.bottom + 6 + 'px';
   m.innerHTML = `<div class="pgh"><b>${L("页面", "Pages")}</b><span class="cvdim">${L("整个台面的快照：打开了哪些对话、怎么排的、每个读到哪。一次处理一个", "Snapshots of the whole stage: which conversations, how they stand, how far each got. One at a time")}</span></div>
-    <div class="pgtools"><input id="pgq" placeholder="${L("搜页面名或里面的对话…", "Search pages or their conversations…")}"><button class="sm" data-pgnew>＋ ${L("新建空白", "New")}</button><button class="sm" data-pgshot title="${L("把现在的台面另存一份，你留在当前页面", "Keep the stage as it is now under a name; you stay on this page")}">📸 ${L("存快照", "Snapshot")}</button></div>
+    <div class="pgtools"><input id="pgq" placeholder="${L("搜页面名或里面的对话…", "Search pages or their conversations…")}"><button class="sm" data-pgnew><svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10"/></svg>${L("新建空白", "New")}</button><button class="sm" data-pgshot title="${L("把现在的台面另存一份，你留在当前页面", "Keep the stage as it is now under a name; you stay on this page")}"><svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.25 5.25h2l1.1-1.5h5.3l1.1 1.5h2A1.25 1.25 0 0 1 15 6.5v5.75a1.25 1.25 0 0 1-1.25 1.25H2.25A1.25 1.25 0 0 1 1 12.25V6.5a1.25 1.25 0 0 1 1.25-1.25Z"/><circle cx="8" cy="9" r="2.25"/></svg>${L("存快照", "Snapshot")}</button></div>
     <div class="pglist" id="pglist"></div>`;
   document.body.appendChild(m); m.querySelector("#pgq").addEventListener("input", pgPanelDraw); pgPanelDraw(); m.querySelector("#pgq").focus();
   if (PG.ready) api(pgUrl()).then((l) => { PG.list = l; pgPanelDraw(); }).catch(() => {});   // changed in another window meanwhile
+
 }
 document.addEventListener("click", (e) => {
   const open = e.target.closest("[data-pgopen]"); if (open) { pgPanel(open); return; }
@@ -321,23 +329,178 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#pgpa
 
 /* ------------------------------------------------ starting: the pages from the server; the first time, the stage you had becomes 页面 1
    (and pages kept in this browser by the earlier version are carried over) */
+const pgSelectionKey = () => "pga:page:selected:" + S.uid;
+
+function pgPlatform() {
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPod/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+  if (/Android/.test(ua)) return "Android";
+  if (/Windows/.test(ua)) return "Windows";
+  if (/Macintosh|Mac OS X/.test(ua)) return "Mac";
+  if (/Linux/.test(ua)) return "Linux";
+  return L("本设备", "This device");
+}
+
+async function pgDeviceHome(platform) {
+  // A local desktop browser and the desktop app share the identity of their PGA node.
+  // A phone may use a loopback gateway into another machine and needs its own page.
+  if (["Mac","Windows","Linux"].includes(platform) && ["localhost","127.0.0.1","[::1]"].includes(location.hostname)) {
+    const mesh = await api("/v1/mesh/status").catch(() => null);
+    if (/^[0-9a-f]{64}$/.test(mesh?.iroh_endpoint_id || "")) return "device-" + mesh.iroh_endpoint_id.slice(0, 32);
+  }
+  let id = store.get("pga:page:device");
+  if (!id) {
+    id = "device-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+    store.set("pga:page:device", id);
+  }
+  return id;
+}
+
+function pgOpenEnvironment(url, title) {
+  const workspace = document.createElement("section");
+  workspace.style.cssText = "position:fixed;inset:0;z-index:2147483646;display:flex;flex-direction:column;background:Canvas";
+  const back = document.createElement("button");
+  back.className = "sm";
+  back.style.alignSelf = "flex-start";
+  back.textContent = L("‹ 返回本机", "‹ Back to this device");
+  back.onclick = () => workspace.remove();
+  const frame = document.createElement("iframe");
+  frame.title = title;
+  frame.style.cssText = "border:0;width:100%;flex:1;min-height:0";
+  frame.onerror = () => {
+    if (!workspace.isConnected) return;
+    workspace.remove();
+    toast(L("连接设备失败，请稍后重试", "Could not connect to the device. Please try again."));
+  };
+  frame.referrerPolicy = "no-referrer";
+  frame.src = url.href;
+  workspace.append(back, frame);
+  document.body.append(workspace);
+  frame.focus();
+}
+
+// Each machine can supply its own forwarded PGA environments. The cloud has its own user and storage.
+async function pgLinkedEnvironments(container) {
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return;
+  let entries;
+  try { entries = (await import("/ui/local-environments.js")).default; } catch { return; }
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (!entry?.name || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(entry.origin)) continue;
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.user || "")) continue;
+    const url = new URL(entry.origin);
+    url.search = new URLSearchParams({as:entry.user, view:"stage"});
+    const button = document.createElement("button");
+    button.className = "sm";
+    button.textContent = entry.name;
+    button.onclick = async () => {
+      pgOpenEnvironment(url, entry.name);
+    };
+    container.append(button);
+  }
+}
+
+async function pgRouteDevice(id) {
+  if (!/^device-[0-9a-f]{32}$/.test(id) || id === store.get("pga:page:device")) return false;
+  const request = Symbol();
+  PG.deviceRequest = request;
+  try {
+    const mesh = await api("/v1/mesh/status");
+    if (PG.deviceRequest !== request) return true;
+    if (id === "device-" + mesh.iroh_endpoint_id?.slice(0, 32)) return false;
+    const {origin} = await api("/v1/mesh/device-pages/" + id + "/open", {method:"POST", body:{}});
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error("Invalid gateway");
+    if (PG.deviceRequest !== request) return true;
+    const url = new URL(origin);
+    url.search = new URLSearchParams({as:S.uid, view:"stage", devicePage:id});
+    pgOpenEnvironment(url, mesh.devices?.find(device => device.id === id)?.name || L("远程工作区", "Remote workspace"));
+  } catch {
+    if (PG.deviceRequest !== request) return true;
+    toast(L("连接设备失败，请稍后重试", "Could not connect to the device. Please try again."));
+    if (!PG.ready && PG.cur === id) {
+      PG.cur = null;
+      return false;
+    }
+  }
+  return true;
+}
+
+function pgWorkspaceChat(id, source, target) {
+  const conversation = "chat:" + id + "-codex";
+  const base = "/v1/users/" + encodeURIComponent(S.uid);
+  const form = document.createElement("form");
+  form.style.cssText = "display:grid;gap:.7em;width:min(40rem,85vw);margin-top:1em";
+  const label = document.createElement("label"), input = document.createElement("textarea");
+  label.textContent = L("使用 ", "Use ") + (source || "PGA") + L(" 的 Codex 操作 ", "’s Codex on ") + target;
+  input.required = true;
+  input.rows = 3;
+  label.append(input);
+  input.style.cssText = "display:block;width:100%;box-sizing:border-box";
+  const history = document.createElement("div"), send = document.createElement("button");
+  history.style.cssText = "max-height:50vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere";
+  history.setAttribute("role", "log");
+  send.textContent = L("发送", "Send");
+  function line(who, value) {
+    const p = document.createElement("p"), name = document.createElement("b");
+    name.textContent = who + "  ";
+    p.append(name, value); history.append(p);
+    history.scrollTop = history.scrollHeight;
+  }
+  send.disabled = true;
+  api(base + "/chats/" + encodeURIComponent(conversation) + "?limit=25").then(data => {
+    for (const row of data.turns || []) line(row.role === "user" ? L("你", "You") : "Codex", row.text || row.error || "");
+  }).catch(e => line("PGA", e.message)).finally(() => { send.disabled = false; });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text || send.disabled) return;
+    line(L("你", "You"), text);
+    send.disabled = true;
+    send.textContent = L("正在执行…", "Running…");
+    input.value = "";
+    try {
+      const result = await api(base + "/agents/ask", {method:"POST", body:{agent:"codex", conversation, text, mcp:false}});
+      line("Codex", result.text || result.error || L("执行失败", "Execution failed"));
+    } catch (e) { line("PGA", e.message); }
+    finally { send.disabled = false; send.textContent = L("发送", "Send"); }
+  };
+  form.append(history, label, send);
+  return form;
+}
+
 async function pgInit() {
+  const platform = pgPlatform();
+  const requested = new URLSearchParams(location.search).get("devicePage");
+  PG.cur = /^device-[0-9a-f]{32}$/.test(requested) ? requested : store.get(pgSelectionKey());
+  if (await pgRouteDevice(PG.cur)) return;
   let list; try { list = await api(pgUrl()); } catch { return; }
+  // Keep the established Mac stage on upgrade. Other devices get a fresh stage on first use.
+  if (!PG.cur && platform === "Mac") PG.cur = store.get("pga_page_cur");
   if (!list.length) {
     let old = null; try { old = JSON.parse(localStorage.getItem("pga_pages") || "null"); } catch {}
     for (const p of old?.list || []) { let snap = null;
       if (p.id === old.cur) snap = pgSnap(); else try { snap = JSON.parse(localStorage.getItem("pga_pg_" + p.id) || "null"); } catch {}
       if (snap) try { await api(pgUrl(p.id), { method: "PUT", body: { name: p.name, snap } }); } catch {} }
-    if (old?.list?.length) PG.cur = old.cur;
-    else { PG.cur = pgId(); try { await api(pgUrl(PG.cur), { method: "PUT", body: { name: L("页面 1", "Page 1"), snap: pgSnap() } }); } catch {} }
+    if (platform === "Mac" && old?.list?.length) PG.cur = old.cur;
     try { localStorage.removeItem("pga_pages"); for (const p of old?.list || []) localStorage.removeItem("pga_pg_" + p.id); } catch {}
     list = await api(pgUrl()).catch(() => []);
   }
   PG.list = list;
   const here = list.find((p) => p.id === PG.cur);
-  if (!here) {                                      // new here (or the page went in another window): the page changed last
-    PG.cur = list[0]?.id || null;
-    if (PG.cur) try { pgApply((await api(pgUrl(PG.cur))).snap); } catch {}
+  if (!here) {
+    const home = await pgDeviceHome(platform);
+    try {
+      if (!list.some(p => p.id === home)) {
+        const preserveStage = platform === "Mac" && !list.length;
+        const body = { name: platform };
+        if (preserveStage) body.snap = pgSnap();
+        await pgPut(home, body);
+      }
+      const page = await api(pgUrl(home));
+      PG.cur = home;
+      pgApply(page.snap);
+    } catch (e) { toast(e.message); return; }
   } else if (!stWins().some((w) => !w.pad) && here.chats?.length) {   // this browser lost its stage (cleared storage): the page brings it back
     try { pgApply((await api(pgUrl(PG.cur))).snap); } catch {}
   }
@@ -352,7 +515,7 @@ async function pgInit() {
     }
   }
   for (const n of stWins()) try { pgWatchScroll(n.el?.querySelector("iframe")?.contentDocument); } catch {}
-  if (PG.cur) localStorage.setItem("pga_page_cur", PG.cur);
+  if (PG.cur) store.set(pgSelectionKey(), PG.cur);
   pgKick();
   const s = pgSnap(); PG.sig = JSON.stringify(s.nodes) + JSON.stringify(s.ws);
   PG.ready = true; pgBtn(); pgPanelDraw();

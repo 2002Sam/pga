@@ -28,7 +28,7 @@ async function pickMulti(anchor) {
   document.querySelector(".fmenu")?.remove();
   const m = document.createElement("div"); m.className = "ctx fmenu mmenu";
   const trio = multiTrio(), same = multiSame(S.multi), on = (xs) => S.multi.length === xs.length && S.multi.every((x, i) => x === xs[i]);
-  m.innerHTML = `<div class="ch">${L("这段对话：每条消息同时要几个回答，并排放（会记住）", "This conversation: several answers to every message, side by side (kept)")}</div>
+  m.innerHTML = `<div class="ch">${L("这段对话每条消息生成几个回答（会记住）", "Choose how many answers to generate per message in this conversation")}</div>
     <button class="mpre ${on(trio) ? "on" : ""}" data-mpreset="trio">${L("三个不同的 agent", "Three different agents")}<span class="dimt">${esc(trio.map((n) => agentLabel(n)).join(" · "))}</span></button>
     <div class="mpre ${same ? "on" : ""}">${L("同一个 agent 答三次", "One agent, three times")}<select data-msame><option value="">${L("选一个…", "Pick one…")}</option>${S.agents.map((a) => `<option value="${esc(a.name)}" ${same && S.multi[0] === a.name ? "selected" : ""}>${esc(agentLabel(a.name))}</option>`).join("")}</select></div>
     <button class="mpre ${S.multi.length < 2 ? "on" : ""}" data-mpreset="off">${L("一次一个回答", "One answer at a time")}</button>
@@ -42,7 +42,7 @@ async function pickMulti(anchor) {
 const moreTools = () => `<button type="button" class="ghost ctool ${S.multi.length > 1 ? "on2" : ""}" data-act="multi" aria-label="${L('多模型回答','Multiple answers')}" aria-pressed="${S.multi.length>1}" title="${S.multi.length > 1 ? L(`多模型回答：每条消息生成 ${S.multi.length} 个版本，点开可修改`, `Multiple answers: ${S.multi.length} versions per message; click to change`) : L("多模型回答：同一问题生成多个回答版本", "Multiple answers: several versions for the same question")}">${MI.multi}${S.multi.length > 1 ? `<small>${S.multi.length}</small>` : ""}</button>
   <button type="button" class="ghost ctool ${S.web ? "on2" : ""}" data-act="web" aria-label="${L('联网搜索','Web search')}" aria-pressed="${!!S.web}" title="${L("联网搜索：先查资料再回答", "Web search: look it up before answering")}">${MI.web}</button>`;
 /* the first agent answers in the conversation itself; the others answer the same question with the same history at the
-   same time, and are then filed under the first answer as its versions — so they read side by side */
+   same time, and are then filed under the first answer as its versions */
 async function multiSend() {
   if (composerBusy()) return;
   const text = ($("#chatText")?.value || "").trim(); if (!text) return;
@@ -70,7 +70,6 @@ async function multiSend() {
   const root = rs[0]?.run_id, others = rs.slice(1).map((r) => r.run_id).filter(Boolean);
   if (root && others.length) { try { await api(`/v1/users/${S.uid}/chats/fold`, { body: { root, runs: others, key } }); } catch (err) { toast(err.message); } }
   rs.forEach((r, i) => { if (r.error && !r.text) toast(`${names[i]}: ${r.error}`); });
-  if (root) S.sideBy[root] = true;
   S.sending = false; stopLive(); S.multiWork = null;
   S.scrollChat = true; await loadChats(); await loadChat(key); loadTimeline();
   await drainFollowups(key, rs.every(r=>!r.error && r.ok !== false && !r.stopped));
@@ -83,9 +82,7 @@ function multiWorkHtml() {
     return `<section class="split-lane"><header>${esc(agentLabel(result?.agent || lane.agent))} · ${i + 1}${lane.pending ? '' : `<span>${esc(runEffortLabel(result?.effort))}</span>`}<span>${lane.pending ? L('处理中', 'Working') : result?.error ? L('失败', 'Failed') : L('已完成', 'Completed')}</span></header><div class="split-lane-body">${lane.pending ? splitWorkCard(lane.key) : `<div class="ct md">${md(result?.text || '')}</div>${result?.error ? `<p role="alert">${esc(result.error)}</p>` : ''}`}</div></section>`;
   }).join('')}</div>`;
 }
-/* answers from different agents are read side by side unless you fold them back; versions of one agent's answer are flipped through */
-/* answers kept from the side of a split you did not adopt (split_alt) stay folded behind the one in use */
-const sideOn = (t) => (t.versions || []).length > 1 && (S.sideBy[t.run] ?? (!t.versions.some((v) => v.split_alt) && (t.versions.some((v) => v.multi) || new Set(t.versions.map((v) => v.agent)).size > 1)));
+const sideOn = (t) => (t.versions || []).length > 1 && S.sideBy[t.run] === true;
 function sideBySide(t) {
   const vs = t.versions || [], c = t.council, rank = c?.ranking || [], agents = vs.filter((v) => v.agent !== "council");
   const busy = S.councilBusy === t.run;
@@ -345,10 +342,17 @@ function showBranchTip(mark) {
     }
   }, 180);
 }
+function railTaskAnswer(mark) {
+  const source = mark.dataset.railSource || mark.dataset.sourceChat;
+  if (!isQaFeed(S.chat) || (!source && !mark.matches('.railmark'))) return;
+  const run = mark.closest('.railrow')?.dataset.point;
+  return S.chatTurns[S.chat]?.find(t => (!source || t.thread === source) && t.run === run && t.role === 'agent');
+}
 const railHoverSelector = '.railmark, .railbranch, .stbranchdot';
 for (const type of ['pointerover','focusin']) document.addEventListener(type, e => {
   const m=e.target.closest(railHoverSelector); if (!m || m.contains(e.relatedTarget)) return;
   if (type === 'pointerover' && e.buttons) return;
+  if (railTaskAnswer(m)?.text) { hideRailTip(); return; }
   if (m.matches('.railbranch, .stbranchdot')) showBranchTip(m); else { hideRailTip(); showRailTip(m); }
 });
 document.addEventListener('pointerout', e => { const m=e.target.closest(railHoverSelector); if(m && !m.contains(e.relatedTarget)) hideRailTip(); });
@@ -398,7 +402,7 @@ function convMap() {
       const answer = ts[i + 1]?.role === 'agent' ? ts[i + 1] : null;
       const point = answer?.run || t.run;
       nodes.push({id:'t-' + t.run, label:t.text || '', preview:answer?.text || '',
-        run:point, fork:point, source:t.thread && S.chat.endsWith('-execute') ? t.thread : null, points:[t.run, point], kids:kids.filter(k=>k.upto===point),
+        run:point, fork:point, source:t.thread || null, points:[t.run, point], kids:kids.filter(k=>k.upto===point),
         live:S.sending && i === ts.length - 1});
     }
     for (const source of S.chatSources?.[S.chat] || []) {
@@ -457,6 +461,18 @@ function railIndex() {
   }
   return list._pgaTurnIndex;
 }
+function turnMarkAt(marks, top, hi = marks.length) {
+  let lo = 0, current = marks[0];
+  // Resolve only the search path against the current transcript, including refreshed or missing turns.
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    let i = mid, el;
+    while (i < hi && !(el = document.getElementById(marks[i].dataset.mgo))) i++;
+    if (i === hi || el.getBoundingClientRect().top > top) hi = mid;
+    else { current = marks[i]; lo = i + 1; }
+  }
+  return current;
+}
 function syncMap() {
   if (railSyncFrame) return;
   railSyncFrame = requestAnimationFrame(() => {
@@ -465,7 +481,7 @@ function syncMap() {
     const marks = railIndex()?.marks;
     if (!marks?.length) return;
     const top = w.getBoundingClientRect().top + 80;
-    let lo = 0, hi = marks.length, current = marks[0];
+    let hi = marks.length;
     // This trailing branch group points to the conversation start and is out of turn order.
     const last = marks[hi - 1];
     if (hi > 1 && last.dataset.mgo === 'cdlgIn') {
@@ -473,15 +489,7 @@ function syncMap() {
       if (start && start.getBoundingClientRect().top <= top) { railSelect(last); return; }
       hi--;
     }
-    // Resolve only the search path against the current transcript, including refreshed or missing turns.
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      let i = mid, el;
-      while (i < hi && !(el = document.getElementById(marks[i].dataset.mgo))) i++;
-      if (i === hi || el.getBoundingClientRect().top > top) hi = mid;
-      else { current = marks[i]; lo = i + 1; }
-    }
-    railSelect(current);
+    railSelect(turnMarkAt(marks, top, hi));
   });
 }
 document.addEventListener("scroll", (e) => { if (e.target.id === "cdlg") syncMap(); }, true);
@@ -490,7 +498,7 @@ const _renderChat = renderChat;
 renderChat = function () {                  // the map follows whatever the chat pane shows
   _renderChat();
   if (S.stageDormant || S.stageMotion) { stageBranchUiPending = true; return; }
-  if (S.sending && S.liveMulti?.length && !S.lineView) $("#workCard")?.insertAdjacentHTML("beforebegin", `<div class="mstrip"><span class="pulse"></span>${L("同时在答：", "Also answering: ")}${S.liveMulti.map((n) => `<b>${esc(agentLabel(n))}</b>`).join("")}<span class="dimt">${L("答完会并排放", "answers will sit side by side")}</span></div>`);
+  if (S.sending && S.liveMulti?.length && !S.lineView) $("#workCard")?.insertAdjacentHTML("beforebegin", `<div class="mstrip"><span class="pulse"></span>${L("同时在答：", "Also answering: ")}${S.liveMulti.map((n) => `<b>${esc(agentLabel(n))}</b>`).join("")}<span class="dimt">${L("答完可切换版本", "switch versions when finished")}</span></div>`);
   const key = S.lineView || S.chat || "", n = document.querySelectorAll("#cdlgIn .chat").length;   // new messages rise in; old ones stay still
   // A few just arrived rise in; a conversation filling in as it opens appears at once (80 rising messages is just load).
   if (FRESH.key === key && n > FRESH.n && n - FRESH.n <= 4) [...document.querySelectorAll("#cdlgIn .chat")].slice(FRESH.n - n).forEach((el) => el.classList.add("fresh"));
@@ -582,10 +590,13 @@ function branchTree() {
 }
 function syncBranch(first) {                 // the dot of the turn you are reading lights up, and the tree keeps it in view
   const w = $("#cdlg"), box = $("#cbr"); if (!w || !box || box.hidden) return;
-  const btns = [...box.querySelectorAll(".cbn.spine[data-mgo]")]; if (!btns.length) return;
-  const top = w.getBoundingClientRect().top + 80; let cur = btns[0];
-  for (const b of btns) { const el = document.getElementById(b.dataset.mgo); if (el && el.getBoundingClientRect().top <= top) cur = b; }
-  if (w.scrollTop + w.clientHeight >= w.scrollHeight - 4) cur = btns[btns.length - 1];
+  const tree = box.querySelector('.cbin');
+  if (!tree) return;
+  // A fold toggle or a new transcript replaces this tree and its index together.
+  const btns = tree._turnMarks ||= tree.querySelectorAll('.cbn.spine[data-mgo]');
+  if (!btns.length || !tree.getClientRects().length) return;
+  const atEnd = w.scrollTop + w.clientHeight >= w.scrollHeight - 4;
+  const cur = atEnd ? btns[btns.length - 1] : turnMarkAt(btns, w.getBoundingClientRect().top + 80);
   if (cur.classList.contains("on")) return;
   box.querySelectorAll(".cbn.on").forEach((b) => b.classList.remove("on")); cur.classList.add("on");
   const sc = box.querySelector(".cbbox"), t = cur.offsetTop;
@@ -642,7 +653,7 @@ document.addEventListener("click", async (e) => {
   else if (a === "web") { S.web = !S.web; renderChat(); toast(S.web ? L("联网：下一条会先上网查", "Web on: the next message looks it up first") : L("不联网了", "Web off")); }
   else if (a === "runcode") runCode(b.closest("pre"));
   else if (a === "council") convene(b.dataset.run);
-  else if (a === "sideby") { const t = (S.chatTurns[S.chat] || []).find((x) => x.role === "agent" && x.run === b.dataset.run); S.sideBy[b.dataset.run] = !(t ? sideOn(t) : S.sideBy[b.dataset.run]); renderChat(); }
+  else if (a === "sideby") { S.sideBy[b.dataset.run] = !S.sideBy[b.dataset.run]; renderChat(); }
   else if (a === "tonote") toNote(b, b.dataset.text || "");
   else if (a === "plan-draft") planDraftDialog();
   else if (a === "tomorrowplan") { b.disabled = true; try { await openTomorrowPlan(b.closest("#pad") ? $("#padText").value : ""); } catch (err) { toast(err.message); } finally { b.disabled = false; } }
@@ -675,21 +686,32 @@ const MI = { multi: ICO('<path d="M7 3h14v12M4 6h14v12"/><rect x="1" y="9" width
 /* reasoning effort for the next message: choices come from /v1/agents/{name}/options (cached); "" = the agent's own default */
 S.agentOpts = S.agentOpts || {}; S.chatEffort = S.chatEffort || {};
 function effortSel(key) {
-  const agent = S.chatAgent || "auto", o = S.agentOpts[agent];
+  const shown = chatShownChoice(key), agent = shown.agent, o = S.agentOpts[agent];
   if (agent !== "auto" && o === undefined) { S.agentOpts[agent] = null; api(`/v1/agents/${encodeURIComponent(agent)}/options`).then((r) => { S.agentOpts[agent] = r; renderChat(); }).catch(() => {}); }
-  const ms = o?.models || [], selectedModel = S.chatModel?.[key] || o?.default_model || "";
-  const m = ms.find((x) => x.id === selectedModel), efs = m?.efforts || [];
+  const ms = o?.models || [], selectedModel = shown.model;
+  const qaFeed = typeof isQaFeed === "function" && isQaFeed(key);
+  const m = ms.find((x) => x.id === selectedModel);
+  const cur = shown.effort;
+  const prev = cur === "fast" && agent === "deepseek" ? S.chatFastPrev?.[key] : null;
+  const autoEfs = () => (qaFeed ? ["low", "medium", "high", "xhigh", "max", "ultra"] : ["low", "medium", "high"]).map(id => ({id, label:L(EFF_ZH[id], id)}));
+  let rawEfs = agent === "auto" ? autoEfs() : m?.efforts || [];
+  if (!rawEfs.length && prev) {
+    rawEfs = prev.agent === "auto" ? autoEfs() : S.agentOpts?.[prev.agent]?.models?.find(x => x.id === prev.model)?.efforts || [];
+  }
+  const efs = (rawEfs.length || cur === "fast" || (qaFeed && m)) ? [{id: "fast", label: L("快速", "Fast")}, ...rawEfs.filter(e => e.id !== "fast")] : [];
   const name = (m?.label || selectedModel || L('自动选择','Auto')).replace(/[（(][^）)]*[）)]/g,'').trim();
   const modelTitle = `${agentLabel(agent)} · ${m?.label || selectedModel || L('自动选择','Auto')}`;
-  const msel = `<button type="button" class="pga-select-trigger model-picker-trigger" data-model-picker aria-haspopup="dialog" aria-label="${esc(L('选择模型：','Choose model: ')+modelTitle)}" title="${esc(modelTitle+' · '+L('点击切换并测试','Click to switch and test'))}">${CI.model}<span class="composer-model-name">${esc(name)}</span><span class="composer-chevron" aria-hidden="true">⌄</span></button>`;
-  const usage = inlineModelUsage(key);
-  if (!efs.length) return msel + usage;
-  const configured = o.default_effort || m?.default_effort;
-  const defaultEffort = efs.some((e) => e.id === configured) ? configured : "";
-  const cur = S.chatEffort[key] && efs.some((e) => e.id === S.chatEffort[key]) ? S.chatEffort[key] : "";
-  return msel + usage + `<select id="chatEffort" class="kpick" data-default-effort="${esc(defaultEffort)}" title="${L("思考强度（越高越慢越贵）", "Reasoning effort (higher = slower, costlier)")}${defaultEffort ? L(" · 默认：", " · default: ") + (EFF_ZH[defaultEffort] || defaultEffort) : ""}"><option value="" disabled hidden ${cur || defaultEffort ? "" : "selected"}>${L("强度", "Effort")}</option>${efs.map((e) => `<option value="${esc(e.id)}" ${e.id === (cur || defaultEffort) ? "selected" : ""}>${esc(e.label)}</option>`).join("")}</select>`;
+  const msel = `<button type="button" class="pga-select-trigger model-picker-trigger${agent !== 'auto' ? ' on' : ''}" data-model-picker aria-haspopup="dialog" aria-label="${esc(L('选择模型：','Choose model: ')+modelTitle)}" title="${esc(modelTitle+' · '+L('点击切换并测试','Click to switch and test'))}">${CI.model}<span class="composer-model-name">${esc(name)}</span><span class="composer-chevron" aria-hidden="true">⌄</span></button>`;
+  const usage = inlineModelUsage(key, shown);
+  const family = o?.via === 'antigravity cli' && selectedModel.match(/^(gemini-4-(?:neon|carbon))-(low|medium|high|xhigh)$/);
+  if (family) {
+    const levels = ['low','medium','high','xhigh'].filter(level => ms.some(x => x.id === family[1] + '-' + level));
+    return msel + usage + `<select id="chatEffort" data-model-family="${esc(family[1])}" title="${L('思考强度','Reasoning effort')}">${levels.map(level => `<option value="${level}" ${level===family[2]?'selected':''}>${L(EFF_ZH[level],level)}</option>`).join('')}</select>`;
+  }
+  if (!efs.length) return msel + usage + (cur && cur !== 'default' ? `<span class="composer-effort">${esc(L(EFF_ZH[cur] || cur,cur))}</span>` : '');
+  return msel + usage + `<select id="chatEffort" class="kpick" title="${L("思考强度", "Reasoning effort")}"><option value="" ${efs.some(e => e.id === cur) ? "" : "selected"}>${L("自动", "Auto")}</option>${efs.map(e => `<option value="${esc(e.id)}" ${e.id === cur ? "selected" : ""}>${esc(e.label)}</option>`).join("")}</select>`;
 }
-const EFF_ZH = { default: "模型默认", none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极限" };
+const EFF_ZH = { default: "模型默认", fast: "快速", none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极限" };
 
 /* Branch is a persistent comparison inside this window. Continuation creates a tab.
    You choose who answers on each side (your quick presets — agent, model, effort — then any agent without one); the right
@@ -897,7 +919,7 @@ function relPaint() {
 }
 let relSig = '';
 if (typeof setInterval === 'function') setInterval(() => {                           // a branch opened or closed on the stage: repaint, nothing else
-  if (S.stageDormant || S.stageMotion) return;
+  if (S.stageDormant || S.stageMotion || globalThis.liveInputDelay?.()) return;
   if (stageBranchUiPending) { stageBranchUiPending = false; try { convMap(); branchTree(); requestAnimationFrame(updateParentRail); } catch {} }
   const keys = [...document.querySelectorAll('#cbr .cbn[data-mchat]:not(.spine), #cmap .railrow[data-kids]')].flatMap(e => (e.dataset.mchat || e.dataset.kids).split(','));
   const sig = keys.map(k => k + (relOpen(k) ? 1 : 0)).join();

@@ -60,6 +60,10 @@ html.embed.reading-page #chead{display:none!important}
 .streading .stwh>:is(.chat-action-menu,[data-stw=side],[data-stw=screenPin],[data-stw=pin]){display:none}
 .reading-workspace{position:relative;background:var(--bg)}
 .reading-controls{position:absolute;right:8px;top:5px;z-index:12}
+.reading-open-system{position:absolute;right:40px;top:5px;z-index:12;display:grid;place-items:center;width:28px;height:22px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--muted);font:600 14px/1 system-ui;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.reading-open-system[hidden]{display:none!important}
+.reading-open-system:not(:disabled):hover{background:var(--hover,rgba(128,128,128,.12));color:var(--text)}
+.reading-open-system:disabled{opacity:.45;cursor:default}
 .reading-controls>summary{display:grid;place-items:center;list-style:none;width:28px;height:22px;border:1px solid #ddd;border-radius:5px;background:#fff;color:#333;font:600 15px/1 system-ui;cursor:pointer;box-shadow:0 1px 4px #0001}
 .reading-controls>summary::-webkit-details-marker{display:none}
 .reading-controls>.reading-tools{position:absolute;right:0;top:27px;width:min(330px,calc(100vw - 24px));box-sizing:border-box;padding:10px;gap:8px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--text);box-shadow:0 6px 24px #0003}
@@ -237,23 +241,36 @@ html.reading-page .cmap{display:none!important}
   line-break: auto;
 }
 
-/* The paper fills the reader. Open reading options to reach document and window controls. */
-html:has(.reading-full-pdf.reading-workspace) #chead { display:none!important; }
-#vStage .stnode:not(.stkfold) > .stwin:has(> iframe.reading-full-pdf) > .stwh {
-  display:none;
-  position:absolute;
-  inset:4px 46px auto 4px;
-  z-index:8;
+/* An explicitly maximized PDF uses the height of the workbench. Pinning returns the
+   navigation strip to its saved position and leaves the same reader mounted. */
+#vStage:not(.overview,.dragging):has(.st-pdf-reader.focus.stage-fullscreen:not([hidden],.small,.mini,.stkfold,.st-screen-pinned)) {
+  & > :is(#stbar,#stmap,#stlbar,.stmapacts,.stdockdrag) { visibility:hidden; }
+  & #starena { top:0!important; bottom:0!important; }
+  & :is(#stbars,#stwires), & #stnodes > .stnode:not(.focus,.st-screen-pinned) { visibility:hidden; }
+  & #stnodes > .st-pdf-reader.focus {
+    position:fixed; left:var(--pdf-reader-center,50vw)!important; top:var(--pdf-reader-top,2px)!important;
+    height:var(--pdf-reader-height,calc(100dvh - 4px))!important; transform:translateX(-50%)!important;
+    max-width:var(--pdf-reader-room,100vw); z-index:26; transition:none!important;
+  }
 }
-#vStage .stnode:not(.stkfold) > .stwin:has(> iframe.reading-options-open) > .stwh { display:flex; }
-.stnode > .stwin > iframe.reading-full-pdf { border-radius:inherit; }
+#vStage .st-pdf-reader:not(.stkfold) > .stwin > .stwh {
+  display:flex; position:relative; flex:0 0 auto; background:var(--panel)!important;
+}
+#vStage .st-pdf-reader .stwh > .st-window-menu { display:block; }
+#vStage .st-pdf-reader .stwh > [data-stw=pin] { display:inline-flex; align-items:center; justify-content:center; }
+html.reading-page:not(.embed):has(.reading-full-pdf) #chead { display:flex; }
+html.reading-page #chead > .reading-stage-pin { display:inline-flex!important; margin-left:auto; }
+.stnode > .stwin > iframe.reading-full-pdf { border-radius:0 0 10px 10px; }
 .reading-full-pdf .reading-original, .reading-full-pdf .reading-rows { padding:0; }
 .reading-full-pdf .reading-pdf-parallel { column-gap:2px; }
-.reading-full-pdf .reading-controls > summary {
+.reading-full-pdf .reading-controls > summary,
+.reading-full-pdf .reading-open-system {
   color:var(--text);
   background:var(--panel)!important;
 }
+.reading-has-open-system .reading-translation-bar { padding-right:74px; }
 .reading-full-pdf .reading-chat-header { padding-inline-end:46px; }
+.reading-full-pdf.reading-has-open-system .reading-chat-header { padding-inline-end:76px; }
 .reading-full-pdf .reading-tools { max-height:calc(100dvh - 40px); overflow:auto; }
 .reading-full-pdf .reading-translation-bar {
   width:100%; justify-content:flex-start; flex-wrap:wrap;

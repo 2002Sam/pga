@@ -56,7 +56,7 @@ async function send() {
   const n = branching || (S.bud != null ? nodeOf(S.node) : chainEnd()), text = ($("#tnText")?.value || "").trim(); if (!n) return;
   if (!text) { toast(L("先写下你要从这里问什么", "Write what you want to ask first")); return; }
   const bud = S.bud != null ? (n.buds || [])[S.bud]?.idea : null;
-  S.sending = true; S.draft = text; renderCont(); startLive((c) => c.includes(":node:")); renderDialog(); requestAnimationFrame(() => { const w = $("#dlg"); w.scrollTop = w.scrollHeight; });
+  S.sending = true; S.draft = text; renderCont(); startLive((c) => c.includes(":node:"), undefined, {conversationFilter:{contains:":node:"}}); renderDialog(); requestAnimationFrame(() => { const w = $("#dlg"); w.scrollTop = w.scrollHeight; });
   try {
     const r = await api(`/v1/thought-nodes/${n.id}/continue`, { body: { text, agent: $("#tnAgent")?.value || "auto", bud, refs: S.contRefs, branch: !!branching } });
     if (r.reply?.error && !r.reply?.text) toast(r.reply.error);

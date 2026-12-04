@@ -1,0 +1,24 @@
+{
+	admin off
+}
+
+{$PGA_GATEWAY_DOMAIN} {
+	route {
+		@foreignOrigin {
+			header Origin *
+			not header Origin https://{$PGA_GATEWAY_DOMAIN}
+		}
+		respond @foreignOrigin 403
+		@crossSite header Sec-Fetch-Site cross-site
+		respond @crossSite 403
+		basic_auth {
+			owner {$PGA_GATEWAY_PASSWORD_HASH}
+		}
+		@replication path /v1/mesh /v1/mesh/*
+		respond @replication 403
+		header X-Frame-Options SAMEORIGIN
+		reverse_proxy 127.0.0.1:8787 {
+			header_up -Authorization
+		}
+	}
+}

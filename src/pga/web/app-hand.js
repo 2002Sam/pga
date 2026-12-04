@@ -90,8 +90,9 @@ function pgFrameBootMetadata() {
   return true;
 }
 async function boot() {
-  setMini(true); applySplits();                                        // the side rail (the pages, the conversation list) starts folded
+  setMini(S.view !== "chats" || EMBED); applySplits();                                        // the side rail (the pages, the conversation list) starts folded
   if (!S.uid) { try { S.uid = (await api("/healthz")).owner; } catch {} }
+  window.pgaNotifications?.start();
   // Fetch the requested history alongside shared navigation data, rather than
   // waiting for forest/agent discovery before starting the first chat request.
   if (S.view === "chats" && S.chat && !S.chat.startsWith("new:")) {
@@ -115,7 +116,7 @@ async function boot() {
   requestAnimationFrame(() => requestAnimationFrame(() => window.pgaBootDone?.()));   // the first view is painted: the splash goes
   if (S.view !== "chats") loadTimeline();
   setInterval(() => {
-    if (document.hidden || S.stageDormant || S.stageMotion) return;
+    if (document.hidden || S.stageDormant || S.stageMotion || globalThis.liveInputDelay?.()) return;
     loadForest().catch(() => {}); if (S.view === "tree") loadTree(true).catch(() => {}); if (!S.sending) { loadChats(); loadTimeline(); }
   }, 20000);
 }

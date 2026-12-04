@@ -31,6 +31,7 @@ const dispatchTool = () => `<button type="button" class="ghost ctool ${S.dispatc
 
 const _chatSendD = chatSend;
 chatSend = async function () {
+  if (!S.lineView && !S.imp && ((typeof isQaFeed === "function" && isQaFeed(S.chat)) || S.qaReply?.[S.chat])) return _chatSendD();
   if (S.sending || S.regenBusy) return queueFollowup(true);
   if (composerBusy() || S.dispatchPlan?.busy) return;
   const text = ($("#chatText")?.value || "").trim();
@@ -92,7 +93,7 @@ function dispatchWindowRefresh(key, state) {
     const host = window.parent !== window ? window.parent : window;
     const n = host.ST?.nodes.find((n) => n.key === key);
     if (n && state) {
-      n.dispatchState = state; n.run = false; n.completedAt = Date.now(); if (!host.stSeen?.(n)) n.done = n.completedAt;   // finished in front of you: no number
+      n.dispatchState = state; n.completionFailed = state === "error"; n.run = false; n.completedAt = Date.now(); if (!host.stSeen?.(n)) n.done = n.completedAt;   // finished in front of you: no number
       host.stRender(); host.stSave();
     }
     const frame = n && host.document.querySelector(`.stnode[data-nid="${n.id}"] iframe`);
@@ -169,7 +170,7 @@ async function boardRefresh(key, options = {}) {
   const requested = options.keys ? [...new Set(options.keys)].filter((k) => keys.includes(k)) : keys;
   const uid = S.uid, wanted = options.runningOnly ? requested.filter((k) => taskState(k).st === "running") : requested;
   await Promise.all(wanted.map((k) => options.keys ? boardFetchFresh(k, uid) : boardFetch(k, uid)));
-  if (S.chat === key) renderChat();
+  if (S.chat === key) loadChatRender();
 }
 function taskState(k) {
   const ts = S.taskTurns[k] || [], last = boardLastTurns(ts)[0];
@@ -212,7 +213,13 @@ renderChat = function () {
   const head = $("#chead"); if (head && !head.querySelector('[data-act="splitopen"]') && !document.documentElement.classList.contains("embed"))
     head.insertAdjacentHTML("beforeend", `<button class="sm ghost" data-act="splitopen" title="${L("在旁边再开一个对话，可以用另一个 agent", "Open another conversation beside this one, with another agent if you like")}">${L("分屏", "Split")}</button>`);
 };
-setInterval(() => { const key = S.chat, visible = !key?.startsWith("chat:pm-") || typeof pdVisible !== "function" || pdVisible(); if (S.view === "chats" && key && visible && (S.chatDispatch?.[key] || []).some((d) => d.tasks.some((t) => taskState(t.key).st === "running"))) boardRefresh(key, { runningOnly: true }); }, 6000);
+function pollDispatchBoard() {
+  const key = S.chat;
+  if (S.view !== "chats" || !key || S.stageDormant || S.stageMotion || globalThis.liveInputDelay?.()) return;
+  if (key.startsWith("chat:pm-") && typeof pdVisible === "function" && !pdVisible()) return;
+  if (S.chatDispatch?.[key]?.some(d => d.tasks.some(t => taskState(t.key).st === "running"))) boardRefresh(key, {runningOnly:true});
+}
+setInterval(pollDispatchBoard, 6000);
 
 document.addEventListener("click", async (e) => {
   const beside = e.target.closest('[data-dpbeside]');

@@ -193,7 +193,7 @@
   :scope .chat .cav { box-shadow: var(--up-s); } :scope .chat .cmsg.me .cav { background: var(--pill); color: #fff; }
   :scope .chat .ct.md pre, :scope pre.codeblk { background: var(--bg) !important; border: 0; border-radius: 16px; box-shadow: var(--down); }
   :scope .codehd { border-color: transparent; }
-  :scope .macts button, :scope .trbtn, :scope .ctool { box-shadow: none; background: transparent; } :scope .macts button:hover, :scope .ctool:hover { box-shadow: var(--up-s); }
+  :scope .macts button, :scope .ctool { box-shadow: none; background: transparent; } :scope .macts button:hover, :scope .ctool:hover { box-shadow: var(--up-s); }
   :scope .ctool.on2 { box-shadow: var(--down) !important; background: var(--bg) !important; color: var(--accent) !important; }
   :scope .pill { border: 0; background: var(--bg); box-shadow: var(--down); }
   :scope .kind { color: var(--muted); }
@@ -477,35 +477,197 @@ html.embed :is(.cpane, .ccomp > .inner, .dh2, .sbc, .work) {
 }
 html.embed body::before, body:has(> .app.onstage)::before { content:none; }
 
-/* Page titles and category tints carry selection. Keep the surrounding frame quiet. */
+/* Clear, grounded boundaries for each conversation window on the stage. */
+#vStage .stnode.t-win:not(.held) {
+  --stage-win-r: calc(12px * var(--rk, 1));
+  --stage-win-ir: max(0px, calc(var(--stage-win-r) - 1px));
+}
 #vStage .stnode.t-win:not(.held) > .stwin {
-  border-color: var(--line);
+  border-color: var(--stage-win-border, var(--line-2));
+  border-radius: var(--stage-win-r, 12px);
+  box-shadow: var(--stage-win-shadow);
+  transition: border-color 140ms ease, box-shadow 160ms ease, filter 180ms ease, opacity 180ms ease;
+}
+#vStage .stnode.t-win:not(.held, .focus):hover > .stwin:not(.max) {
+  border-color: var(--stage-win-border-hover, var(--line-3));
+}
+#vStage .stnode.t-win.focus:not(.held, .mini, .st-screen-pinned) {
+  z-index: 2;
+}
+#vStage .stnode.t-win.focus:not(.held) > .stwin:not(.max) {
+  border-color: color-mix(in srgb, var(--wc, var(--accent)) 62%, var(--stage-win-border-focus-base, var(--line-3)));
+  box-shadow: var(--stage-win-shadow-focus-inner), 0 0 0 1px color-mix(in srgb, var(--wc, var(--accent)) var(--stage-win-ring-alpha, 28%), transparent), var(--stage-win-shadow-focus-drop);
+}
+#vStage .stnode.t-win.st-screen-pinned:not(.held) > .stwin:not(.max) {
+  border-color: color-mix(in srgb, var(--wc, var(--accent)) 44%, var(--stage-win-border-hover, var(--line-3)));
+  box-shadow: var(--stage-win-shadow-focus-inner), 0 0 0 1px color-mix(in srgb, var(--wc, var(--accent)) 34%, transparent), var(--stage-win-shadow-pinned-drop);
+}
+#vStage.map-bottom .stnode.t-win:not(.mini, .st-screen-pinned, .held) > .stwin:not(.max) {
+  bottom: 6px;
+  box-shadow: var(--stage-win-shadow);
+}
+#vStage.map-bottom .stnode.t-win.focus:not(.mini, .st-screen-pinned, .held) > .stwin:not(.max) {
+  box-shadow: var(--stage-win-shadow-focus-inner), 0 0 0 1px color-mix(in srgb, var(--wc, var(--accent)) var(--stage-win-ring-alpha, 28%), transparent), var(--stage-win-shadow-focus-drop);
+}
+#vStage .stnode.t-win > .stwin > .stwh {
+  border-bottom: 1px solid var(--stage-win-divider, var(--line-2));
+  border-radius: var(--stage-win-ir, 11px) var(--stage-win-ir, 11px) 0 0;
+}
+#vStage .stnode.t-win > .stwin > :is(iframe, .stpadbox, .memob, .knowledge-body) {
+  border-radius: 0 0 var(--stage-win-ir, 11px) var(--stage-win-ir, 11px);
+}
+#vStage .stnode.t-win.stkfold > .stwin > .stwh {
+  border-bottom: 0;
+  border-radius: var(--stage-win-ir, 11px);
+}
+#vStage .stnode.t-win.mini > .stwin {
+  border-radius: 10px;
+}
+#vStage .stnode.t-win.mini > .stwin > .stwh {
+  border-radius: 9px 9px 0 0;
+}
+#vStage .stnode.t-win.mini > .stwin > iframe {
+  border-radius: 0;
+}
+#vStage .stnode.t-win > .stwin.max,
+#vStage .stnode.t-win > .stwin.max > .stwh,
+#vStage .stnode.t-win > .stwin.max > :is(iframe, .stpadbox, .memob, .knowledge-body) {
+  border-radius: 0;
   box-shadow: none;
 }
-#vStage .stnode.t-win.focus > .stwin {
-  border-color: var(--line-3);
-}
 #vStage .stnode[data-category-color] > .stwin > .stwh {
-  box-shadow: inset 0 1px color-mix(in srgb, var(--wc) 36%, transparent);
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--wc) 68%, transparent);
+}
+#vStage .stnode.focus[data-category-color] > .stwin > .stwh {
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--wc) 95%, transparent);
 }
 #vStage .stnode.focus .stwt { font-weight: 650; }
+/* Focus spotlight: soften unfocused pages and surrounding stage chrome/canvas so attention stays on the selected conversation. */
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small))::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--stage-focus-veil, transparent);
+}
+#vStage :is(.stnode:not(.t-win) > .stcard, .stnode.small > .stcollapsed-name, #stbars > *, #stwires, #stScreenPreviews) {
+  transition: filter 180ms ease, opacity 180ms ease;
+}
+#vStage #stmap {
+  transition: left .28s cubic-bezier(.2,.8,.2,1);
+}
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) .stnode.t-win:not(.focus, .held) > .stwin:not(.max, .stmemowin) {
+  filter: var(--stage-unfocused-filter, contrast(.97) saturate(.96) blur(.2px));
+  opacity: var(--stage-unfocused-opacity, .96);
+}
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) .stnode.t-win:not(.focus, .held):hover > .stwin:not(.max, .stmemowin) {
+  filter: var(--stage-unfocused-hover-filter, none);
+  opacity: var(--stage-unfocused-hover-opacity, .99);
+}
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) :is(
+  .stnode:not(.t-win, .held) > .stcard,
+  .stnode.small:not(.focus, .held) > .stcollapsed-name:not([hidden]),
+  #stbars > :is(.stfoldline, .stcatfold, .sttab, .stwsband, .stshelf),
+  #stwires
+) {
+  filter: var(--stage-bg-unfocused-filter, contrast(.96) saturate(.95) blur(.18px));
+  opacity: var(--stage-bg-unfocused-opacity, .92);
+}
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) :is(
+  .stnode:not(.t-win, .held) > .stcard,
+  .stnode.small:not(.focus, .held) > .stcollapsed-name:not([hidden]),
+  #stbars > :is(.stfoldline, .stcatfold, .sttab)
+):is(:hover, :focus-visible) {
+  filter: none;
+  opacity: 1;
+}
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) #stScreenPreviews:not(:hover, :focus-within) {
+  filter: var(--stage-chrome-unfocused-filter, none);
+  opacity: var(--stage-chrome-unfocused-opacity, .94);
+}
+html[data-motion="off"] #vStage :is(.stwin, .stcard, .stcollapsed-name, #stbars > *, #stwires, #stmap, .stmapacts, #stlbar, #stbar > *, #stScreenPreviews) {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #vStage :is(.stwin, .stcard, .stcollapsed-name, #stbars > *, #stwires, #stmap, .stmapacts, #stlbar, #stbar > *, #stScreenPreviews) {
+    transition: none;
+  }
+}
+#vStage .stnode.t-win > .stwin > :is(.rz-e, .rz-w):hover {
+  background: transparent;
+}
+#vStage .stnode.t-win > .stwin > :is(.rz-e, .rz-w)::after {
+  content: "";
+  position: absolute;
+  top: 24px;
+  bottom: 24px;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+#vStage .stnode.t-win > .stwin > :is(.rz-e, .rz-w):hover::after {
+  background: color-mix(in srgb, var(--wc, var(--accent)) 72%, transparent);
+}
+#vStage #stlist.stlist.side {
+  border-right: 1px solid var(--stage-win-border-hover, var(--line-2));
+  box-shadow: 8px 0 28px -12px rgba(0, 0, 0, .32);
+}
 #vStage #stmap, html.deskapp #vStage #stmap {
-  border-color: var(--line);
+  border-color: var(--stage-win-border, var(--line-2));
   box-shadow: none;
 }
 #vStage .stwsband { height: 2px; opacity: .4; }
 #vStage #stmi .mwsline { height: 1px; }
-#vStage #stmi :is(i.run, .mtime) { animation: none; }
-#vStage #stmi i.run::after {
+#vStage #stmi .mtime { animation: none; }
+#vStage #stmi i.run { animation: none; overflow: visible; opacity: 1; }
+#vStage #stmi i.run::before {
   content: "";
-  inset: auto auto 2px 2px;
-  width: 4px;
-  height: 4px;
-  background: var(--text);
-  border-radius: 50%;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(255, 214, 10, .18);
+  pointer-events: none;
   animation: none;
 }
-#vStage #stmi .mtime { background: var(--panel); color: var(--text); }
+#vStage #stmi i.run::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: 10;
+  border-radius: 5px;
+  box-sizing: border-box;
+  padding: 2.5px;
+  border: 0;
+  background: conic-gradient(from var(--strun-angle), rgba(255, 200, 0, .24) 0deg 200deg, rgba(255, 180, 0, .78) 255deg, #ffd400 310deg, #fff7b2 350deg, rgba(255, 200, 0, .24) 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  filter: drop-shadow(0 0 3px rgba(255, 212, 0, .95)) drop-shadow(0 0 7px rgba(255, 180, 0, .72));
+  pointer-events: none;
+  animation: strunorbit 1.3s linear infinite;
+}
+/* Only the selected task needs a moving highlight. Each gradient otherwise
+   repaints on every frame, even when nobody is reading that conversation. */
+#vStage #stmi i.run:not(.on)::after {
+  animation: none;
+  filter: none;
+  background: #ffd400;
+}
+:root[data-motion=off] #vStage #stmi i.run::after {
+  background: #ffd400;
+}
+#vStage #stmi .mtime, #vStage .st-run-time, .exec-run .st-run-time {
+  background: #ffdc24; color: #241b00; font-variant-numeric: tabular-nums;
+}
+#vStage .st-run-time, .exec-run .st-run-time { flex: none; padding: 1px 5px; border-radius: 5px; font: 700 11px/15px ui-monospace, monospace; }
+#vStage .st-run-time[hidden] { display: none; }
+#vStage .st-chat-mark:empty { display:none; }
+#vStage .st-chat-mark { flex:none; max-width:30%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:1px 5px; border-radius:3px; font:700 11px/15px system-ui; }
+#vStage .st-chat-mark, #vStage #stmi .stmarkprefix button, #vStage #stlist .rmark { background: #bf2138; color: white; }
 
 :root .app :is(.ccomp, .cont) > .inner {
   box-shadow: none;
@@ -533,13 +695,14 @@ html.embed body::before, body:has(> .app.onstage)::before { content:none; }
 /* Category ribbons use tinted paper and a darker ink from the same swatch. */
 #vStage #stmi .stcategory:not(.stmapage) {
   color:color-mix(in srgb, var(--wc) 42%, var(--text));
+  background:color-mix(in srgb, var(--wc) 12%, transparent);
 }
 #vStage #stmi .stcategory:not(.stmapage) > button { color:inherit; }
 #vStage #stmi i.mws {
-  background:color-mix(in srgb, var(--wc) 16%, var(--panel));
+  background:color-mix(in srgb, var(--wc) 26%, var(--panel));
 }
 #vStage #stmi i.mws.on, #vStage #stmi i.mws.run {
-  background:color-mix(in srgb, var(--wc) 28%, var(--panel)) !important;
+  background:color-mix(in srgb, var(--wc) 38%, var(--panel)) !important;
   box-shadow:inset 0 -2px var(--wc);
 }
 html[data-category-palette="blues"] #vStage #stmi i.mws {
@@ -551,14 +714,11 @@ html[data-category-palette="blues"] #vStage #stmi i.mws.on {
 }
 /* Linear-light mixing preserves the matched luminance across the five hues. */
 html[data-category-palette="orchard"] #vStage #stmi i.mws {
-  background:color-mix(in srgb-linear, var(--wc) 24%, var(--panel));
+  background:color-mix(in srgb-linear, var(--wc) 38%, var(--panel));
   opacity:1;
 }
 html[data-category-palette="orchard"] #vStage #stmi i.mws:is(.on, .run) {
-  background:color-mix(in srgb-linear, var(--wc) 30%, var(--panel)) !important;
-}
-html[data-category-palette="orchard"] #vStage #stmi .stcategory:not(.stmapage) {
-  color:var(--wc);
+  background:color-mix(in srgb-linear, var(--wc) 49%, var(--panel)) !important;
 }
 #vStage #stmi .mseq.last { color:var(--text); border-color:var(--muted); }
 
@@ -605,10 +765,56 @@ html[data-palette="earth"][data-earth-art="5"] { --earth-art:url("data:image/svg
 
 /* Keep the charcoal workspace in dark mode. In daylight each skin supplies
    its own surface and ink colours, including inside stage windows. */
-html:root[data-theme="light"] { color-scheme: light; }
+html:root[data-theme="light"] {
+  color-scheme: light;
+  --stage-canvas: color-mix(in srgb, var(--bg) 86%, var(--text));
+  --stage-win: color-mix(in srgb, var(--tbg, var(--bg)) 82%, #ffffff);
+  --stage-win-head: color-mix(in srgb, var(--stage-win) 94%, var(--text));
+  --stage-win-head-focus: color-mix(in srgb, var(--stage-win) 97%, var(--text));
+  --stage-win-border: color-mix(in srgb, var(--text) 18%, transparent);
+  --stage-win-border-hover: color-mix(in srgb, var(--text) 30%, transparent);
+  --stage-win-border-focus-base: var(--text);
+  --stage-win-ring-alpha: 24%;
+  --stage-win-divider: color-mix(in srgb, var(--text) 13%, transparent);
+  --stage-win-shadow: inset 0 1px 0 rgba(255,255,255,.75), 0 1px 2px rgba(15,23,42,.08), 0 8px 22px -8px rgba(15,23,42,.16);
+  --stage-win-shadow-focus-inner: inset 0 1px 0 rgba(255,255,255,.9);
+  --stage-win-shadow-focus-drop: 0 2px 6px rgba(15,23,42,.10), 0 14px 32px -10px rgba(15,23,42,.22);
+  --stage-win-shadow-pinned-drop: 0 12px 34px -6px rgba(15,23,42,.24);
+  --stage-focus-veil: rgba(240, 242, 246, .04);
+  --stage-unfocused-filter: contrast(.97) saturate(.96) blur(.2px);
+  --stage-unfocused-opacity: .96;
+  --stage-unfocused-hover-filter: none;
+  --stage-unfocused-hover-opacity: .99;
+  --stage-bg-unfocused-filter: contrast(.96) saturate(.95) blur(.18px);
+  --stage-bg-unfocused-opacity: .92;
+  --stage-chrome-unfocused-filter: none;
+  --stage-chrome-unfocused-opacity: .94;
+}
 html:root[data-theme="dark"] {
   color-scheme: dark;
   --recessed-field-bg: #202020;
+  --stage-canvas: #0d0e11;
+  --stage-win: #19191c;
+  --stage-win-head: #202025;
+  --stage-win-head-focus: #25252c;
+  --stage-win-border: rgba(255,255,255,.17);
+  --stage-win-border-hover: rgba(255,255,255,.28);
+  --stage-win-border-focus-base: rgba(255,255,255,.36);
+  --stage-win-ring-alpha: 28%;
+  --stage-win-divider: rgba(255,255,255,.14);
+  --stage-win-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 1px 2px rgba(0,0,0,.55), 0 10px 26px -8px rgba(0,0,0,.65);
+  --stage-win-shadow-focus-inner: inset 0 1px 0 rgba(255,255,255,.09);
+  --stage-win-shadow-focus-drop: 0 2px 6px rgba(0,0,0,.55), 0 16px 36px -10px rgba(0,0,0,.78);
+  --stage-win-shadow-pinned-drop: 0 14px 40px rgba(0,0,0,.72);
+  --stage-focus-veil: rgba(0, 0, 0, .04);
+  --stage-unfocused-filter: contrast(.97) brightness(.98) saturate(.96) blur(.2px);
+  --stage-unfocused-opacity: .96;
+  --stage-unfocused-hover-filter: none;
+  --stage-unfocused-hover-opacity: .99;
+  --stage-bg-unfocused-filter: contrast(.96) brightness(.98) saturate(.95) blur(.18px);
+  --stage-bg-unfocused-opacity: .92;
+  --stage-chrome-unfocused-filter: none;
+  --stage-chrome-unfocused-opacity: .93;
   --bg: #181818 !important;
   --panel: #181818 !important;
   --raised: #303030 !important;
@@ -638,8 +844,8 @@ html:root[data-theme="dark"] {
   --tb2: #303030 !important;
 }
 html[data-theme="dark"] .stnode.t-win > .stwin, html.stage-page[data-theme="dark"] > body {
-  --bg: #181818;
-  --panel: #181818;
+  --bg: #19191c;
+  --panel: #19191c;
   --text: #ececef;
   --muted: #b5b5bd;
   --dim: #96969f;
@@ -649,15 +855,30 @@ html[data-theme="dark"] .stnode.t-win > .stwin, html.stage-page[data-theme="dark
   color: var(--text);
 }
 html:root body,
-html:root #vStage.view,
-html:root[data-theme] #vStage.view,
 html:root :is(.rail, #stlist.side, .clist, .nlist, .cqs, #ctree, #treeSide,
   .cpane, .npane, #dialog, .stwin, .stwh, .ccomp, .cont, .bar, .dh, .dh2, .nhd) {
   background: var(--stage-surface, var(--bg)) !important;
 }
+html:root #vStage.view,
+html:root[data-theme] #vStage.view {
+  background: var(--stage-surface, var(--stage-canvas, var(--bg))) !important;
+}
+html:root #vStage .stnode.t-win > .stwin,
+html:root.stage-page :is(body, #vChats, #vChats .cpane, .cpane, .npane, #dialog, .ccomp, .cont, .bar, .dh, .dh2, .nhd,
+  .reading-workspace, .reading-original, .reading-translations) {
+  background: var(--stage-surface, var(--stage-win, var(--bg))) !important;
+}
+html:root #vStage .stnode.t-win > .stwin > .stwh {
+  background: var(--stage-win-head, var(--panel)) !important;
+}
+html:root #vStage .stnode.t-win.focus > .stwin > .stwh {
+  background: color-mix(in srgb, var(--stage-win-head-focus, var(--stage-win-head)) 94%, var(--wc, var(--accent))) !important;
+}
 html:root :is(.rail, #stlist.side, .clist, .nlist, .cqs, #ctree, #treeSide) {
   background: var(--rail) !important;
 }
+html.stage-page .cact { border-left: 1px solid var(--stage-win-divider, var(--line-2)); }
+html.stage-page .cqs { border-right: 1px solid var(--stage-win-divider, var(--line-2)); }
 html:root[data-skin="soft"][data-theme="dark"] {
   --hi: transparent;
   --lo: rgba(0,0,0,.22);
@@ -689,7 +910,13 @@ html.stage-page :is(input, textarea)::placeholder { color: var(--dim); opacity: 
   opacity: .95;
   text-shadow: none;
 }
+#vStage #stmi i.on {
+  filter: brightness(.78);
+  background: color-mix(in srgb, var(--accent) 38%, var(--panel)) !important;
+}
+#vStage #stmi .st-chat-tab .mdraft.page-focused { background:transparent; }
 #vStage #stmi .mdraft.page-focused {
+  background: color-mix(in srgb, var(--accent) 38%, var(--panel));
   color: var(--text);
   opacity: 1;
   font-weight: 600;
@@ -713,7 +940,7 @@ html.stage-page :is(input, textarea)::placeholder { color: var(--dim); opacity: 
 }
 :is(#cdlgIn, #dlgIn) .chat .cmsg.right :is(table, code) { font-size: .94em; }
 :is(#cdlgIn, #dlgIn) .chat .cav { width: 22px; height: 22px; font-size: var(--turn-small); opacity: .7; }
-:is(#cdlgIn, #dlgIn) .chat :is(.cwho, .ctime, .csub, .cq, .trbtn),
+:is(#cdlgIn, #dlgIn) .chat :is(.cwho, .ctime, .csub, .cq),
 :is(#cdlgIn, #dlgIn) :is(.rmeta, .proc, .sbh, .swap, .bctxsep, .work-actions, .work-detail > .steps, .work .wh) {
   font-size: var(--turn-small);
   opacity: .72;
@@ -725,53 +952,17 @@ html.stage-page :is(input, textarea)::placeholder { color: var(--dim); opacity: 
 :is(#cdlgIn, #dlgIn) .macts { opacity: .55; }
 :is(#cdlgIn, #dlgIn) .macts.right { margin-right: 0; }
 :is(#cdlgIn, #dlgIn) .macts :is(button, .vers) { font-size: var(--turn-small); }
-:is(#cdlgIn, #dlgIn) :is(.macts, .trbtn, .rmeta, .proc, .wh):is(:hover, :focus-within) { opacity: 1; }
+:is(#cdlgIn, #dlgIn) :is(.macts, .rmeta, .proc, .wh):is(:hover, :focus-within) { opacity: 1; }
 
-#chead :is(h1, .kind), .cpane .envbar, #ccomp .composer-options { opacity: .76; }
+#chead :is(h1, .kind) { opacity: .82; }
 #chead h1 { font-size: calc(12px * var(--ui-font-scale, 1)); }
-#ccomp .composer-options button:not(.primary) { font-size: calc(10px * var(--ui-font-scale, 1)) !important; }
-#ccomp .compact-composer > :is(#chatSend, #lineSend, #impSend) {
-  font-size: calc(11px * var(--ui-font-scale, 1));
-  background: var(--soft);
-  border: 1px solid var(--line-2);
-  color: var(--text);
-  box-shadow: none;
-  opacity: .8;
-}
-#ccomp .compact-composer > :is(#chatSend, #lineSend, #impSend):enabled:is(:hover, :focus-visible) {
-  background: var(--hover);
+#ccomp #chatText { font-size: calc(var(--fs, calc(14px * var(--ui-font-scale, 1))) * .92) !important; }
+:is(.pmviewnav .pj-find-form, .stwh .st-chat-find) input::placeholder, #ccomp #chatText::placeholder, :is(#answerPreview, .pinned-preview) .preview-reply input::placeholder {
+  color: var(--dim);
   opacity: 1;
 }
-#ccomp #chatText { font-size: calc(var(--fs, calc(14px * var(--ui-font-scale, 1))) * .9) !important; }
-/* The manager and conversation share the recessed search field. The taller
-   message field uses the same surface with a softer edge around the draft. */
-html[data-theme="light"] {
-  --recessed-field-bg: rgba(255,255,255,.78);
-  --recessed-field-placeholder: #626774;
-  --recessed-field-filter: blur(8px);
-}
-.pmviewnav .pj-find-form input[type=search], .stwh .st-chat-find input[type=search], #ccomp #chatText {
-  --field-shadow: inset 3px 3px 7px rgba(158,160,170,.55), inset -3px -3px 7px rgba(255,255,255,.95);
-  appearance:none;
-  background:var(--recessed-field-bg, var(--bg)) !important;
-  color:var(--text);
-  -webkit-backdrop-filter:var(--recessed-field-filter, none);
-  backdrop-filter:var(--recessed-field-filter, none);
-  border:0;
-  border-radius:999px;
-  box-shadow:var(--field-shadow);
-}
-#ccomp #chatText {
-  --field-shadow: inset 2px 2px 5px rgba(158,160,170,.32), inset -2px -2px 5px rgba(255,255,255,.48);
-  border-radius:18px !important;
-}
-:is(.pmviewnav .pj-find-form, .stwh .st-chat-find) input::placeholder, #ccomp #chatText::placeholder {
-  color:var(--recessed-field-placeholder, var(--dim));
-  opacity:1;
-}
-.cpane .envbar:is(:hover, :focus-within), #ccomp .composer-options:is(:hover, :focus-within) { opacity: 1; }
 
-:is(#cdlg, #dlg) {
+:is(#cdlg, #dlg, #pmdoc .pdhistory, #pmdoc #pdDraft) {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--muted) 27%, transparent) transparent;
 }
@@ -779,31 +970,653 @@ html[data-theme="light"] {
 #cmap.turnrail .railmark.near i { width: 12px; opacity: .28; }
 #cmap.turnrail .railmark.on i { width: 16px; opacity: .42; }
 #cmap.turnrail .railmark:is(:hover, :focus-visible) i { width: 20px; opacity: .9; }
-#modelRail .mr-effort { opacity: .62; }
-#modelRail .mr-effort input { accent-color: var(--muted); }
+#modelRail .mr-effort { opacity: .82; }
+#modelRail .mr-effort input { accent-color: var(--accent); }
 #modelRail .mr-effort:is(:hover, :focus-within) { opacity: 1; }
 
 /* Shared finishing for the window chrome, menus and settings. */
-:is(#stbar, .stmapacts, #stmi, .shell-pop, .pgpanel, .cvmenu) {
+:is(#stbar, .stmapacts, #stmi, .stwh, #stlist, .shell-pop, .pgpanel, .cvmenu, .chat-action-panel, #modelSettings) {
   font-family: -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", sans-serif;
 }
 :where(button, summary, a, input, select, textarea):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-:is(.shell-pop, .pgpanel, .cvmenu, #stmoremenu) {
-  border-radius: 12px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / .16), 0 12px 32px rgb(0 0 0 / .20);
-}
 .shell-pop .palette-grid button[aria-pressed=true]::after {
-  display:grid; place-items:center; top:4px; right:4px; width:14px; height:14px;
-  border-radius:50%; background:var(--accent); color:var(--onprimary);
-  font:600 10px/1 system-ui;
+  display: grid; place-items: center; top: 5px; right: 5px; width: 15px; height: 15px;
+  border-radius: 50%; background: var(--accent); color: var(--onprimary);
+  font: 600 9.5px/1 system-ui;
 }
-.shell-pop .palette-grid button:hover,
-.cvmenu button:focus-visible { background-color:var(--hover); }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion="off"]) :where(.shell-pop, .pgpanel, .cvmenu, #stbar, .stmapacts) :is(button, summary) {
-    transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
+  html:not([data-motion="off"]) :where(.shell-pop, .pgpanel, .cvmenu, .chat-action-panel, #stbar, .stmapacts, .stwh, #stlist, #ccomp, #modelSettings) :is(button, summary, a) {
+    transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, box-shadow 140ms ease-out;
   }
 }
+
+/* ================================================================
+   Global unified design tokens (shared by stage, popovers, drawers,
+   embedded chat windows, modals, and secondary views).
+   ================================================================ */
+html[data-theme="light"] {
+  --ui-r-xs: 4px;
+  --ui-r-sm: 5.5px;
+  --ui-r-md: 7.5px;
+  --ui-r-lg: 11px;
+  --ui-r-xl: 13px;
+  --ui-surface: color-mix(in srgb, var(--stage-win, #ffffff) 82%, var(--stage-canvas, var(--bg)));
+  --ui-surface-hi: color-mix(in srgb, var(--stage-win, #ffffff) 96%, var(--stage-canvas, var(--bg)));
+  --ui-surface-subtle: color-mix(in srgb, var(--text) 3.2%, var(--stage-win, #ffffff));
+  --ui-surface-cta: color-mix(in srgb, var(--stage-win, #ffffff) 96%, var(--stage-canvas, var(--bg)));
+  --ui-surface-cta-hover: color-mix(in srgb, var(--accent) 11%, var(--stage-win, #ffffff));
+  --ui-popover: color-mix(in srgb, var(--stage-win, #ffffff) 98%, var(--bg));
+  --ui-field: color-mix(in srgb, var(--text) 3.8%, var(--stage-win, #ffffff));
+  --ui-field-focus: color-mix(in srgb, var(--stage-win, #ffffff) 99%, var(--bg));
+  --ui-border: color-mix(in srgb, var(--text) 11%, transparent);
+  --ui-border-hover: color-mix(in srgb, var(--text) 19%, transparent);
+  --ui-border-strong: color-mix(in srgb, var(--text) 15%, transparent);
+  --ui-sep: color-mix(in srgb, var(--text) 10%, transparent);
+  --ui-sheen: rgba(255, 255, 255, .85);
+  --ui-shadow-sm: 0 1px 2px rgba(15, 23, 42, .05), 0 2px 6px -2px rgba(15, 23, 42, .06);
+  --ui-shadow-md: 0 2px 6px rgba(15, 23, 42, .06), 0 8px 20px -8px rgba(15, 23, 42, .12);
+  --ui-shadow-pop: 0 1px 2px rgba(15, 23, 42, .06), 0 10px 28px -6px rgba(15, 23, 42, .16), 0 2px 8px -2px rgba(15, 23, 42, .08);
+  --ui-shadow-modal: 0 2px 6px rgba(15, 23, 42, .08), 0 24px 64px -16px rgba(15, 23, 42, .24);
+  --ui-hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --ui-active: color-mix(in srgb, var(--text) 11%, transparent);
+  --ui-ink: color-mix(in srgb, var(--text) 88%, transparent);
+  --ui-icon: color-mix(in srgb, var(--text) 62%, transparent);
+  --ui-search-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23646874' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='7.2' cy='7.2' r='4.45'/%3E%3Cpath d='m10.6 10.6 3.15 3.15'/%3E%3C/svg%3E");
+}
+html[data-theme="dark"] {
+  --ui-r-xs: 4px;
+  --ui-r-sm: 5.5px;
+  --ui-r-md: 7.5px;
+  --ui-r-lg: 11px;
+  --ui-r-xl: 13px;
+  --ui-surface: color-mix(in srgb, var(--stage-win-head, #222228) 92%, var(--stage-canvas, var(--bg)));
+  --ui-surface-hi: color-mix(in srgb, var(--stage-win-head-focus, #2b2b33) 96%, var(--stage-canvas, var(--bg)));
+  --ui-surface-subtle: rgba(255, 255, 255, .038);
+  --ui-surface-cta: color-mix(in srgb, var(--text) 9%, var(--stage-win-head, #222228));
+  --ui-surface-cta-hover: color-mix(in srgb, var(--accent) 16%, var(--stage-win-head, #222228));
+  --ui-popover: #222227;
+  --ui-field: rgba(255, 255, 255, .052);
+  --ui-field-focus: rgba(255, 255, 255, .078);
+  --ui-border: rgba(255, 255, 255, .10);
+  --ui-border-hover: rgba(255, 255, 255, .18);
+  --ui-border-strong: rgba(255, 255, 255, .15);
+  --ui-sep: rgba(255, 255, 255, .09);
+  --ui-sheen: rgba(255, 255, 255, .065);
+  --ui-shadow-sm: 0 1px 2px rgba(0, 0, 0, .38), 0 2px 6px -2px rgba(0, 0, 0, .34);
+  --ui-shadow-md: 0 2px 6px rgba(0, 0, 0, .42), 0 10px 24px -8px rgba(0, 0, 0, .55);
+  --ui-shadow-pop: 0 1px 3px rgba(0, 0, 0, .45), 0 14px 36px -6px rgba(0, 0, 0, .65);
+  --ui-shadow-modal: 0 4px 12px rgba(0, 0, 0, .5), 0 28px 72px -12px rgba(0, 0, 0, .75);
+  --ui-hover: rgba(255, 255, 255, .08);
+  --ui-active: rgba(255, 255, 255, .135);
+  --ui-ink: color-mix(in srgb, var(--text) 89%, transparent);
+  --ui-icon: color-mix(in srgb, var(--text) 64%, transparent);
+  --ui-search-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%239b9ba6' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='7.2' cy='7.2' r='4.45'/%3E%3Cpath d='m10.6 10.6 3.15 3.15'/%3E%3C/svg%3E");
+}
+html[data-skin="mono"] {
+  --ui-r-xs: 2px;
+  --ui-r-sm: 2px;
+  --ui-r-md: 3px;
+  --ui-r-lg: 4px;
+  --ui-r-xl: 4px;
+}
+html[data-skin="paper"] {
+  --ui-r-sm: 4px;
+  --ui-r-md: 6px;
+  --ui-r-lg: 8px;
+  --ui-r-xl: 10px;
+}
+
+/* ================================================================
+   Stage top/bottom toolbar: cohesive floating control capsules,
+   unified 1.55px stroke iconography, and crisp visual hierarchy.
+   ================================================================ */
+html[data-theme="light"], html[data-theme="light"] #vStage {
+  --tb-radius: 7.5px;
+  --tb-inner-radius: 5px;
+  --tb-surface: color-mix(in srgb, var(--stage-win, #ffffff) 78%, var(--stage-canvas, var(--bg)));
+  --tb-surface-hover: color-mix(in srgb, var(--stage-win, #ffffff) 94%, var(--stage-canvas, var(--bg)));
+  --tb-surface-cta: color-mix(in srgb, var(--stage-win, #ffffff) 95%, var(--stage-canvas, var(--bg)));
+  --tb-surface-cta-hover: color-mix(in srgb, var(--accent) 11%, var(--stage-win, #ffffff));
+  --tb-border: color-mix(in srgb, var(--text) 11%, transparent);
+  --tb-border-hover: color-mix(in srgb, var(--text) 19%, transparent);
+  --tb-border-cta: color-mix(in srgb, var(--text) 16%, transparent);
+  --tb-border-cta-hover: color-mix(in srgb, var(--accent) 34%, transparent);
+  --tb-sep: color-mix(in srgb, var(--text) 12%, transparent);
+  --tb-sheen: rgba(255, 255, 255, .82);
+  --tb-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 2px 6px -2px rgba(15, 23, 42, .06);
+  --tb-shadow-seg: 0 2px 2px -2px rgba(15, 23, 42, .16), 0 3px 4px -3.5px rgba(15, 23, 42, .14);
+  --tb-shadow-cta: 0 1px 2px rgba(15, 23, 42, .08), 0 3px 8px -3px rgba(15, 23, 42, .09);
+  --tb-hover: color-mix(in srgb, var(--text) 6.5%, transparent);
+  --tb-active: color-mix(in srgb, var(--text) 12%, transparent);
+  --tb-ink: color-mix(in srgb, var(--text) 86%, transparent);
+  --tb-icon: color-mix(in srgb, var(--text) 66%, transparent);
+}
+html[data-theme="dark"], html[data-theme="dark"] #vStage {
+  --tb-radius: 7.5px;
+  --tb-inner-radius: 5px;
+  --tb-surface: color-mix(in srgb, var(--stage-win-head, #222228) 90%, var(--stage-canvas, var(--bg)));
+  --tb-surface-hover: color-mix(in srgb, var(--stage-win-head-focus, #2b2b33) 96%, var(--stage-canvas, var(--bg)));
+  --tb-surface-cta: color-mix(in srgb, var(--text) 9%, var(--stage-win-head, #222228));
+  --tb-surface-cta-hover: color-mix(in srgb, var(--accent) 16%, var(--stage-win-head, #222228));
+  --tb-border: rgba(255, 255, 255, .10);
+  --tb-border-hover: rgba(255, 255, 255, .18);
+  --tb-border-cta: rgba(255, 255, 255, .16);
+  --tb-border-cta-hover: color-mix(in srgb, var(--accent) 40%, transparent);
+  --tb-sep: rgba(255, 255, 255, .11);
+  --tb-sheen: rgba(255, 255, 255, .07);
+  --tb-shadow: 0 1px 2px rgba(0, 0, 0, .38), 0 2px 6px -2px rgba(0, 0, 0, .34);
+  --tb-shadow-seg: 0 2px 2px -2px rgba(0, 0, 0, .55), 0 3px 4px -3.5px rgba(0, 0, 0, .48);
+  --tb-shadow-cta: 0 1px 3px rgba(0, 0, 0, .44), 0 4px 10px -3px rgba(0, 0, 0, .40);
+  --tb-hover: rgba(255, 255, 255, .085);
+  --tb-active: rgba(255, 255, 255, .14);
+  --tb-ink: color-mix(in srgb, var(--text) 88%, transparent);
+  --tb-icon: color-mix(in srgb, var(--text) 68%, transparent);
+}
+html[data-skin="mono"], html[data-skin="mono"] #vStage {
+  --tb-radius: 3px;
+  --tb-inner-radius: 2px;
+}
+
+/* Shared crispness & focus treatment across all toolbar controls. */
+#vStage :is(#stlbar, .stmapacts > button,
+    #stmi > .stcategory-add, #stbar > button, #stmore, #stmore > summary) {
+  filter: none !important;
+  opacity: 1 !important;
+  text-shadow: none !important;
+  -webkit-font-smoothing: antialiased;
+}
+#vStage :is(#stlbar, .stmapacts > button,
+    #stmi > .stcategory-add, #stbar > button, #stmore > summary):focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px;
+  z-index: 2;
+}
+
+/* Standalone elevated pills: settings drawer, map flanking controls, optional dream button. */
+#vStage :is(#stlbar, #stmi > .stcategory-add, #stbar > [data-st="dream"]),
+html button:is(.pd-to-bottom, .tobottom),
+html :is(button.pd-model-toggle, button.sm:not(.primary, .accent, .danger, .ghost, .on, [aria-pressed="true"])),
+#ccomp :is(#chatSend, #lineSend, #impSend),
+#pmdoc button:is([data-pdsend], [data-pddraftsend]),
+:is(#answerPreview, .pinned-preview) :is(header, .preview-reply) > button,
+:is(#answerPreview, .pinned-preview) > .preview-reply {
+  border: 1px solid var(--tb-border) !important;
+  border-radius: var(--tb-radius) !important;
+  background: var(--tb-surface) !important;
+  color: var(--tb-ink);
+  box-shadow: inset 0 1px 0 var(--tb-sheen), var(--tb-shadow) !important;
+}
+#vStage :is(#stlbar, #stmi > .stcategory-add, #stbar > [data-st="dream"]):hover,
+html button:is(.pd-to-bottom, .tobottom):hover,
+html :is(button.pd-model-toggle, button.sm:not(.primary, .accent, .danger, .ghost, .on, [aria-pressed="true"])):hover,
+#ccomp :is(#chatSend, #lineSend, #impSend):hover,
+#pmdoc button:is([data-pdsend], [data-pddraftsend]):hover,
+:is(#answerPreview, .pinned-preview) :is(header, .preview-reply) > button:hover {
+  background: var(--tb-surface-hover) !important;
+  border-color: var(--tb-border-hover) !important;
+  color: var(--text);
+}
+#vStage :is(#stlbar, #stmi > .stcategory-add, #stbar > [data-st="dream"]):active,
+html button:is(.pd-to-bottom, .tobottom):active,
+html :is(button.pd-model-toggle, button.sm:not(.primary, .accent, .danger, .ghost, .on, [aria-pressed="true"])):active,
+#ccomp :is(#chatSend, #lineSend, #impSend):active,
+#pmdoc button:is([data-pdsend], [data-pddraftsend]):active,
+:is(#answerPreview, .pinned-preview) :is(header, .preview-reply) > button:active {
+  background: var(--tb-active) !important;
+  border-color: var(--tb-border-hover) !important;
+  color: var(--text);
+}
+
+/* Conversation sidebar toggle. */
+#vStage #stlbar {
+  font-size: 0 !important;
+  color: var(--tb-icon);
+}
+#vStage #stlbar::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 3h12v10H2zM6 3v10'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 3h12v10H2zM6 3v10'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#vStage #stlbar[aria-expanded="true"] {
+  background: var(--accent-soft) !important;
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent) !important;
+  color: var(--accent);
+}
+
+/* Left workspace & bar-layout capsule (.stmapacts). */
+#vStage .stmapacts {
+  height: 24px;
+  box-sizing: border-box;
+  border: 1px solid var(--tb-border);
+  border-radius: var(--tb-radius);
+  background: var(--tb-surface);
+  box-shadow: inset 0 1px 0 var(--tb-sheen), var(--tb-shadow);
+}
+#vStage .stmapacts > button.stmapbtn {
+  position: relative;
+  inset: auto;
+  isolation: isolate;
+  margin-block: -1px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--tb-icon);
+}
+#vStage .stmapacts > button.stmapbtn::after {
+  content: "";
+  position: absolute;
+  inset: 2.5px 2px;
+  z-index: -1;
+  border-radius: var(--tb-inner-radius);
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 110ms ease-out;
+}
+#vStage .stmapacts > button.stmapbtn:hover,
+#vStage .stmapacts > button.stmapbtn:active {
+  background: transparent !important;
+  color: var(--text);
+}
+#vStage .stmapacts > button.stmapbtn:hover::after {
+  background: var(--tb-hover);
+}
+#vStage .stmapacts > button.stmapbtn:active::after {
+  background: var(--tb-active);
+}
+
+/* Order inside left capsule: Workspace/Page first, then dock position and bar collapse. */
+#vStage #stpgb {
+  order: 1;
+  padding: 0 9px 0 8px !important;
+  color: var(--text);
+  font-weight: 550;
+}
+#vStage #stpgb::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 1px;
+  height: 12px;
+  transform: translateY(-50%);
+  background: var(--tb-sep);
+  pointer-events: none;
+}
+#vStage #stpgb .st-glyph {
+  color: var(--tb-icon);
+  transition: color 120ms ease-out;
+}
+#vStage #stpgb:hover .st-glyph {
+  color: var(--text);
+}
+#vStage #stpgb em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  height: 10px;
+  margin-inline-start: -2px;
+  font-size: 0;
+  color: var(--tb-icon);
+}
+#vStage #stpgb em::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.25 4.75 6 7.5l2.75-2.75'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.25 4.75 6 7.5l2.75-2.75'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+#vStage .stmapacts > [data-stmapposition] {
+  order: 2;
+  width: 26px;
+  min-width: 26px;
+  padding: 0 !important;
+  font-size: 0 !important;
+}
+#vStage .stmapacts > [data-stmapposition]::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.25' y='2.5' width='11.5' height='11' rx='2'/%3E%3Cpath d='M2.5 10.5h11M6.3 5.75 8 7.45l1.7-1.7'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.25' y='2.5' width='11.5' height='11' rx='2'/%3E%3Cpath d='M2.5 10.5h11M6.3 5.75 8 7.45l1.7-1.7'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#vStage .stmapacts > [data-stmapposition][aria-pressed="true"] {
+  color: var(--tb-icon);
+}
+#vStage .stmapacts > [data-stmapposition][aria-pressed="true"]:hover {
+  color: var(--text);
+}
+#vStage .stmapacts > [data-stmapposition][aria-pressed="true"]::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.25' y='2.5' width='11.5' height='11' rx='2'/%3E%3Cpath d='M2.5 5.5h11M6.3 10.25 8 8.55l1.7 1.7'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.25' y='2.5' width='11.5' height='11' rx='2'/%3E%3Cpath d='M2.5 5.5h11M6.3 10.25 8 8.55l1.7 1.7'/%3E%3C/svg%3E");
+}
+
+#vStage .stmapacts > [data-sttoolbar-toggle] {
+  order: 3;
+}
+#vStage .stmapacts > [data-sttoolbar-toggle][aria-expanded="true"] {
+  width: 26px;
+  min-width: 26px;
+  padding: 0 !important;
+  font-size: 0 !important;
+}
+#vStage .stmapacts > [data-sttoolbar-toggle][aria-expanded="true"]::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.25 3.75h9.5M4.75 10.75 8 7.5l3.25 3.25'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.25 3.75h9.5M4.75 10.75 8 7.5l3.25 3.25'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#vStage.map-bottom .stmapacts > [data-sttoolbar-toggle][aria-expanded="true"]::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.25 12.25h9.5M4.75 5.25 8 8.5l3.25-3.25'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.25 12.25h9.5M4.75 5.25 8 8.5l3.25-3.25'/%3E%3C/svg%3E");
+}
+
+/* Collapsed restore pill sits cleanly at the left toolbar origin. */
+#vStage.toolbar-hidden .stmapacts [data-sttoolbar-toggle] {
+  position: absolute;
+  left: -36px;
+  top: -1px;
+  margin-block: 0;
+  width: auto;
+  min-width: 0;
+  padding: 0 9px !important;
+  gap: 4px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important;
+  color: var(--tb-ink);
+  background: var(--tb-surface) !important;
+  border: 1px solid var(--tb-border) !important;
+  border-radius: var(--tb-radius) !important;
+  box-shadow: inset 0 1px 0 var(--tb-sheen), var(--tb-shadow) !important;
+}
+#vStage.toolbar-hidden .stmapacts [data-sttoolbar-toggle]::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5l3-3'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5l3-3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#vStage.toolbar-hidden.map-bottom .stmapacts [data-sttoolbar-toggle]::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7.5 6 4.5l3 3'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7.5 6 4.5l3 3'/%3E%3C/svg%3E");
+}
+#vStage.toolbar-hidden .stmapacts [data-sttoolbar-toggle]::after {
+  display: none;
+}
+#vStage.toolbar-hidden .stmapacts [data-sttoolbar-toggle]:hover {
+  background: var(--tb-surface-hover) !important;
+  border-color: var(--tb-border-hover) !important;
+  color: var(--text);
+}
+
+#vStage .stmapacts > #stmarkdelete {
+  order: 4;
+  padding: 0 9px !important;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--bad, #bf2138);
+}
+#vStage .stmapacts > #stmarkdelete::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 12px;
+  transform: translateY(-50%);
+  background: var(--tb-sep);
+  pointer-events: none;
+}
+#vStage .stmapacts > #stmarkdelete[hidden] {
+  display: none !important;
+}
+
+/* Middle-bar flanking controls: crisp stroke icons for − / + and refined chips for 分类 / 整理全部. */
+#vStage #stmi > :is([data-stfoldall], [data-pjcategory]) {
+  font-size: 0 !important;
+  color: var(--tb-icon);
+}
+#vStage #stmi > :is([data-stfoldall], [data-pjcategory])::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.65' stroke-linecap='round'%3E%3Cpath d='M8 3.75v8.5M3.75 8h8.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.65' stroke-linecap='round'%3E%3Cpath d='M8 3.75v8.5M3.75 8h8.5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#vStage #stmi > [data-stfoldall]:not(.on)::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.65' stroke-linecap='round'%3E%3Cpath d='M3.75 8h8.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.65' stroke-linecap='round'%3E%3Cpath d='M3.75 8h8.5'/%3E%3C/svg%3E");
+}
+#vStage #stmi > .stcategory-add.on {
+  background: var(--accent-soft) !important;
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent) !important;
+  color: var(--accent) !important;
+}
+
+/* Right primary action (+ 新对话) stands apart with elevated quiet prominence. */
+#vStage #stbar > :is([data-st="new"], #notificationBell) {
+  order: 1;
+  margin-inline-end: 7px;
+  padding-inline: 9px 11px !important;
+  border: 1px solid var(--tb-border-cta) !important;
+  border-radius: var(--tb-radius) !important;
+  background: var(--tb-surface-cta) !important;
+  color: var(--text);
+  font-weight: 550;
+  box-shadow: inset 0 1px 0 var(--tb-sheen), var(--tb-shadow-cta) !important;
+}
+#vStage #stbar > :is([data-st="new"], #notificationBell) .st-glyph {
+  width: 12.5px;
+  height: 12.5px;
+  stroke-width: 1.9;
+  color: var(--accent);
+}
+#vStage #stbar > :is([data-st="new"], #notificationBell):hover {
+  background: var(--tb-surface-cta-hover) !important;
+  border-color: var(--tb-border-cta-hover) !important;
+  color: var(--text);
+}
+#vStage #stbar > :is([data-st="new"], #notificationBell):active {
+  background: var(--tb-active) !important;
+}
+
+/* Right secondary tools fused into one sculpted capsule: 模型与 API | ↻ ··· */
+#vStage #stbar > [data-st="models"],
+#vStage #stbar > [data-st="refresh"],
+#vStage #stmore > summary {
+  position: relative;
+  isolation: isolate;
+  background: var(--tb-surface) !important;
+  box-shadow: inset 0 1px 0 var(--tb-sheen), var(--tb-shadow-seg) !important;
+  color: var(--tb-ink);
+}
+#vStage #stbar > [data-st="models"] {
+  order: 2;
+  padding-inline: 9px 10px !important;
+  border: 1px solid var(--tb-border) !important;
+  border-right: 0 !important;
+  border-radius: var(--tb-radius) 0 0 var(--tb-radius) !important;
+}
+#vStage #stbar > [data-st="models"] .st-glyph {
+  color: var(--tb-icon);
+  transition: color 120ms ease-out;
+}
+#vStage #stbar > [data-st="models"]:hover .st-glyph {
+  color: var(--text);
+}
+#vStage #stbar > [data-st="refresh"] {
+  order: 3;
+  width: 26px;
+  min-width: 26px;
+  padding: 0 !important;
+  border: 1px solid var(--tb-border) !important;
+  border-radius: var(--tb-radius) !important;
+  margin-inline-end: 4px;
+  color: var(--tb-icon);
+}
+#vStage #stmore {
+  order: 4;
+}
+#vStage #stmore > summary {
+  width: 26px;
+  min-width: 26px;
+  padding: 0 !important;
+  border: 1px solid var(--tb-border) !important;
+  border-left: 0 !important;
+  border-radius: 0 var(--tb-radius) var(--tb-radius) 0 !important;
+  color: var(--tb-icon);
+}
+#vStage :is(#stbar > [data-st="models"], #stbar > [data-st="refresh"], #stmore > summary)::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  z-index: -1;
+  border-radius: var(--tb-inner-radius);
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 110ms ease-out;
+}
+#vStage :is(#stbar > [data-st="models"], #stbar > [data-st="refresh"], #stmore > summary):hover,
+#vStage #stmore[open] > summary {
+  background: var(--tb-surface) !important;
+  color: var(--text);
+}
+#vStage :is(#stbar > [data-st="models"], #stbar > [data-st="refresh"], #stmore > summary):hover::after,
+#vStage #stmore[open] > summary::after {
+  background: var(--tb-hover);
+}
+#vStage :is(#stbar > [data-st="models"], #stbar > [data-st="refresh"], #stmore > summary):active::after {
+  background: var(--tb-active);
+}
+
+#vStage #stbar > [data-st="dream"] {
+  order: 0;
+  margin-inline-end: 6px;
+  padding-inline: 8px !important;
+}
+#vStage #stbar > #notificationBell.is-running {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--tb-border-cta)) !important;
+  padding-inline: 8px 9px !important;
+}
+
+/* Refine macOS traffic-light drag backing in bottom-dock mode to match toolbar surfaces. */
+html.deskapp #vStage.map-bottom > .stcornerdrag {
+  background: var(--tb-surface);
+  box-shadow: inset -1px -1px 0 var(--tb-border);
+}
+html.deskapp #vStage.map-bottom > .stcornerdrag:hover {
+  background: var(--tb-surface-hover);
+}
+
+/* Window controls read as a single strip along the draggable title bar. */
+#vStage .stwh:has(> [data-stw="min"] + [data-stw="max"]) {
+  --window-control-gap: 6px;
+  gap: var(--window-control-gap);
+}
+#vStage .mini .stwh:has(> [data-stw="min"] + [data-stw="max"]) {
+  --window-control-gap: 3px;
+}
+#vStage .stwh > :is([data-stw="min"], [data-stw="max"], [data-stw="close"]) {
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-r-md) 0 0 var(--ui-r-md);
+  color: var(--ui-icon);
+  box-shadow: inset 0 1px var(--ui-sheen);
+}
+#vStage .stwh > [data-stw="min"] + [data-stw="max"],
+#vStage .stwh > [data-stw="max"] + [data-stw="close"] {
+  margin-inline-start: calc(-1 * var(--window-control-gap));
+  border-inline-start: 0;
+  border-radius: 0;
+}
+#vStage .stwh > [data-stw="max"] + [data-stw="close"] {
+  border-radius: 0 var(--ui-r-md) var(--ui-r-md) 0;
+}
+#vStage .stwh > button[data-stw]:hover {
+  background: var(--ui-hover);
+  color: var(--text);
+}
+#vStage .stwh > button[data-stw="close"]:hover {
+  color: var(--text);
+  background: color-mix(in srgb, #e85d57 22%, var(--ui-surface));
+}
+
+#vStage #stmoremenu, #vStage .st-window-menu > .chat-action-panel {
+  padding: 5px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-popover);
+  box-shadow: inset 0 1px var(--ui-sheen), var(--ui-shadow-pop);
+}
+#vStage #stmoremenu hr {
+  margin: 4px 8px;
+  border-color: var(--ui-sep);
+}
+
+:is(#ccomp, #cont) .cbar {
+  padding: 6px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-surface);
+  box-shadow: inset 0 1px var(--ui-sheen), var(--ui-shadow-sm);
+}
+:is(#ccomp, #cont) .cbar:has(textarea:focus-visible) {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--ui-border));
+}
+:is(#ccomp, #cont) .cbar .ctool {
+  border-radius: var(--ui-r-sm);
+}
+
+/* Overview bar close buttons stay crisp and visually consistent across all skins. */
+#vStage .st-dock-line > button.st-dock-close {
+  border: 0;
+  border-radius: 999px !important;
+  background: color-mix(in srgb,#dc2626 12%,var(--panel)) !important;
+  color: #cc3545 !important;
+  box-shadow: none;
+}
+#vStage .st-dock-line > button.st-dock-close:hover,
+#vStage .st-dock-line > button.st-dock-close:focus-visible {
+  color: #fff !important;
+  background: #b91c1c !important;
+  box-shadow: 0 4px 16px rgba(220, 38, 38, .52);
+}
+
+/* Match the conversation scrollbar throughout the answer preview. */
+:is(#answerPreview, .pinned-preview), :is(#answerPreview, .pinned-preview) * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 27%, transparent) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  :is(#answerPreview, .pinned-preview), :is(#answerPreview, .pinned-preview) * { scrollbar-width: auto; scrollbar-color: auto; }
+  :is(#answerPreview, .pinned-preview) ::-webkit-scrollbar:vertical { width: 8px; }
+  :is(#answerPreview, .pinned-preview) ::-webkit-scrollbar-track:vertical { background: transparent; box-shadow: none; }
+  :is(#answerPreview, .pinned-preview) ::-webkit-scrollbar-thumb:vertical {
+    background: color-mix(in srgb, var(--muted) 27%, transparent);
+    border: 0;
+    border-radius: 999px;
+    box-shadow: none;
+  }
+}
+
+:is(#answerPreview, .pinned-preview) .preview-images:not([hidden]) { display:flex; flex-wrap:wrap; gap:4px; }
+:is(#answerPreview, .pinned-preview) .preview-images button { display:inline-flex; align-items:center; gap:4px; height:36px; padding:2px 6px; }
+:is(#answerPreview, .pinned-preview) .preview-images img { width:30px; height:30px; object-fit:contain; }

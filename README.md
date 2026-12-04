@@ -118,7 +118,7 @@ The installer checks prerequisites, creates a virtual environment, installs depe
 2. Create a project category and choose its working directory and permissions.
 3. Open a conversation to start working. To delegate tasks, open the manager using `◎` beside the category.
 
-New installations use the offline `fake` model so you can explore the interface first. Real conversations require a connected agent or configured model service. The manager uses DeepSeek to break down requests; if it is unavailable or times out, the full request is assigned as one task.
+New installations use the offline `fake` model so you can explore the interface first. Real conversations require a connected agent or configured model service. The manager uses OpenAI’s `gpt-6.2-astra` with high reasoning effort to break down requests. If the OpenAI key is missing or the call times out, it assigns the full request as one task.
 
 > **Remote deployment:** the API does not yet implement access authentication. It listens on localhost by default. Use an SSH tunnel for remote access rather than exposing the service port directly to the internet.
 >
@@ -162,6 +162,7 @@ PGA organizes collaboration; the agents and models you connect do the work. Acco
 | Claude Code | Local CLI, persistent sessions, multiple accounts |
 | Codex / ChatGPT | Local Codex app-server, multiple accounts, quota reporting |
 | Gemini CLI | Local CLI, multiple accounts |
+| DeepSeek Harness | Local ACP (`dsh --profile acp`): a resumable session per conversation; tools, skills and subagents follow DSH's own account and configuration |
 | Hermes Agent | Local API or CLI |
 | WorkBuddy / CodeBuddy | Local CLI, persistent sessions |
 | OpenCode | Local CLI |
@@ -180,7 +181,8 @@ Model providers include Anthropic, OpenAI, DeepSeek, OpenRouter, Kimi, Qwen, Zhi
 | `PGA_HOST` / `PGA_PORT` | Listening address / port |
 | `PGA_DATABASE_URL` | PostgreSQL connection string |
 | `PGA_LLM_PROVIDER` | Internal model provider; supports offline `fake` mode |
-| `DEEPSEEK_API_KEY` | DeepSeek and manager task decomposition |
+| `DEEPSEEK_API_KEY` | DeepSeek model calls |
+| `OPENAI_API_KEY` | Manager task decomposition with GPT-4.1 mini |
 | `PGA_AGENTS_FILE` / `PGA_MODELS_FILE` | Custom configuration file locations |
 
 By default, the installer places `workspaces/`, `state/`, `notes/`, `snapshots/`, and `logs/` alongside the repository directory. Some account, upload, and preview data lives under `~/Documents/PGA`; Obsidian exports default to `~/PGA Vault`. Include the database, configuration, and these directories in backups.
@@ -272,3 +274,7 @@ Thanks to Graphiti, Mixture-of-Agents, FastChat, and the open-source projects be
 <div align="center">
 <sub>Building PGA with PGA.</sub>
 </div>
+
+## Multi-device mesh
+
+Pair your existing Mac and Windows WSL2 nodes using the iroh wizard (**PGA组网.command** / **PGA组网.cmd**). Use an authenticated HTTPS gateway for Safari. See the [iroh pairing and mobile deployment guide](docs/iroh.md).

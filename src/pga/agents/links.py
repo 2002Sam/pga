@@ -64,6 +64,7 @@ FIX_EN = {
     "codebuddy_local": "Run the CodeBuddy CLI bundled with WorkBuddy in a terminal and type /login, or set CODEBUDDY_API_KEY.",
     "hermes_local": "Check that Hermes is installed and signed in (`hermes status`).",
     "gemini_local": "Install official Gemini CLI (`npm install -g @google/gemini-cli`), then set GEMINI_API_KEY in Settings → Models & API or sign in via `gemini`.",
+    "antigravity_local": "Install official Antigravity CLI (`curl -fsSL https://antigravity.google/cli/install.sh | bash`), then sign in via browser in Settings → Models & API or run `agy`.",
     "llm": "Check the API key in Settings → Models & API.",
 }
 
@@ -104,7 +105,7 @@ def _parse(s: str | None) -> datetime | None:
 # ---------------------------------------------------------------- the state file
 
 _LOCK = threading.RLock()
-_STATE: dict[str, dict] = {"agents": {}, "threads": {}, "sessions": {}, "tokens": {}, "cwds": {}, "seeds": {}}
+_STATE: dict[str, dict] = {"agents": {}, "threads": {}, "sessions": {}, "tokens": {}, "cwds": {}, "seeds": {}, "primary_models": {}}
 _LOADED: list[str] = []          # the file the state was loaded from (tests point PGA_LINKS_FILE elsewhere)
 _ACTIVE = threading.Event()      # set while a keeper runs: only then do link states steer routing
 
@@ -158,12 +159,40 @@ def _put(kind: str, key: str, value: Any) -> None:
         _save()
 
 
+def model_conversation(agent: str, conv: str, model: str) -> str:
+    """Keep the first model on the existing conversation link, preserving pre-upgrade sessions."""
+    key = f"{agent}|{conv}"
+    with _LOCK:
+        primary = _get("primary_models", key)
+        if primary is None or (not primary and model):
+            _put("primary_models", key, model)
+            primary = model
+        return conv if not model or model == primary else json.dumps([conv, model])
+
+
 def thread_for(agent: str, conv: str) -> str | None:
     return _get("threads", f"{agent}|{conv}")
 
 
 def session_for(agent: str, conv: str) -> str | None:
     return _get("sessions", f"{agent}|{conv}")
+
+
+def remember_session(agent: str, conv: str, session_id: str, cwd: str | None = None) -> None:
+    """Keep the native session a conversation continues in (ACP harnesses resume by id)."""
+    if not conv or not session_id:
+        return
+    _put("sessions", f"{agent}|{conv}", session_id)
+    if cwd:
+        _put("cwds", f"{agent}|{conv}", cwd)
+
+
+def forget_session(agent: str, conv: str) -> None:
+    """The native session is gone (or no longer usable): the next question starts a fresh one."""
+    if not conv:
+        return
+    _put("sessions", f"{agent}|{conv}", None)
+    _put("cwds", f"{agent}|{conv}", None)
 
 
 def _resume_text(task: AgentTask, session_id: str | None) -> str:
@@ -285,6 +314,8 @@ def probe(name: str, ad: "Adapter", cfg: dict, rt: Any) -> Check:
             return _probe_hermes(ad, cfg)
         if t == "gemini_local":
             return _probe_gemini(ad, cfg)
+        if t == "antigravity_local":
+            return _probe_antigravity(ad, cfg)
         if t == "http":
             return _probe_http(cfg)
         ok, detail = ad.available()
@@ -294,7 +325,8 @@ def probe(name: str, ad: "Adapter", cfg: dict, rt: Any) -> Check:
 
 
 def _via_of(ad: "Adapter") -> str:
-    return {"llm": "api", "codex_local": "app-server", "claude_local": "session", "codebuddy_local": "session"}.get(ad.type, "cli")
+    return {"llm": "api", "codex_local": "app-server", "claude_local": "session", "codebuddy_local": "session",
+            "dsh_acp": "acp"}.get(ad.type, "cli")
 
 
 def _probe_llm(rt: Any) -> Check:
@@ -367,6 +399,7 @@ def _codex_quota(lim: dict) -> dict | None:
         return None
     blocked = lim.get("ordinaryUsageAllowed") is False or bool(rl.get("spendControlReached"))
     return {"remaining": max(0.0, 1 - used / 100), "detail": " · ".join(parts) + " · 实时", "source": "codex_live",
+            "windows": {k: rl[k] for k in ("primary", "secondary") if isinstance(rl.get(k), dict)},
             "resets_at": _iso(reset), "exhausted": used >= 100 or blocked}
 
 
@@ -375,7 +408,9 @@ def _probe_codex(ad: "Adapter") -> Check:
     try:
         srv = CodexServer.get(ad, touch=False)
         with srv.protected_operation():
-            acct = srv.rpc.request("account/read", {"refreshToken": True}, 40)     # also keeps the login fresh
+            # A heartbeat observes the active account. Forcing a token refresh can return
+            # an empty account even while this app-server can complete turns.
+            acct = srv.rpc.request("account/read", {"refreshToken": False}, 40)
             try:
                 q = _codex_quota(srv.rpc.request("account/rateLimits/read", None, 30))
             except LinkDown:
@@ -394,6 +429,9 @@ def _probe_codex(ad: "Adapter") -> Check:
     a = acct.get("account")
     if not a:
         return Check("login", "app-server", "ChatGPT 未登录：打开 ChatGPT 应用登录，或在终端运行 codex login")
+    if q:
+        from pga.agents import quota, quota_pacing
+        quota_pacing.observe(quota.session_root(ad.config.get("env") or {}), q["windows"], time.time())
     if q and (ad.config.get("env") or {}).get("CODEX_HOME"):    # another ChatGPT account: never shared with the first
         q["source"] = f"codex_live:{ad.name}"
     plan = a.get("planType") or ""
@@ -480,10 +518,27 @@ def _probe_gemini(ad: "Adapter", cfg: dict) -> Check:
     env = ad.env()
     if env.get("GEMINI_API_KEY"):
         return Check("online", "cli", f"Gemini CLI（{detail}） · GEMINI_API_KEY")
-    gemini_dir = Path.home() / ".gemini"
-    if any((gemini_dir / name).exists() for name in ("oauth_creds.json", "google_accounts.json", "settings.json")):
-        return Check("online", "cli", f"Gemini CLI（{detail}） · 本机 Google 登录")
-    return Check("login", "cli", f"Gemini CLI 已安装（{detail}），需要设置 GEMINI_API_KEY 或在终端运行 gemini 登录")
+    from pga.llm.catalog import _gemini_oauth_status
+    oauth_found, email = _gemini_oauth_status()
+    if oauth_found:
+        who = f"（{email}）" if email else ""
+        return Check("online", "cli", f"Gemini CLI（{detail}） · 本机 Google 登录{who}")
+    return Check("login", "cli", f"Gemini CLI 已安装（{detail}），需要设置 GEMINI_API_KEY 或在模型与 API 中浏览器登录")
+
+
+def _probe_antigravity(ad: "Adapter", cfg: dict) -> Check:
+    ok, detail = ad.available()
+    if not ok:
+        return Check("absent", "cli", f"未安装 agy（{detail}）")
+    env = ad.env()
+    if env.get("GEMINI_API_KEY"):
+        return Check("online", "cli", f"Antigravity CLI（{detail}） · GEMINI_API_KEY")
+    from pga.llm.catalog import _antigravity_oauth_status
+    oauth_found, hint = _antigravity_oauth_status(ad.exe())
+    if oauth_found:
+        who = f"（{hint}）" if hint else ""
+        return Check("online", "cli", f"Antigravity CLI（{detail}） · 本机登录{who}")
+    return Check("login", "cli", f"Antigravity CLI 已安装（{detail}），请在模型与 API 点击浏览器验证或在终端运行 agy 登录")
 
 
 def _probe_http(cfg: dict) -> Check:
@@ -503,7 +558,8 @@ def _probe_http(cfg: dict) -> Check:
 
 class RpcProcess:
     def __init__(self, argv: list[str], env: dict, cwd: str, on_notify: Callable[[dict], None],
-                 on_request: Callable[[dict], dict]):
+                 on_request: Callable[[dict], dict], *, jsonrpc: bool = False):
+        """`jsonrpc` stamps every frame with "jsonrpc": "2.0" — ACP requires it; Codex's app-server does not."""
         try:
             self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True, bufsize=1, env=env, cwd=cwd,
@@ -511,6 +567,7 @@ class RpcProcess:
         except OSError as exc:
             raise LinkDown(f"cannot start {argv[0]}: {exc}") from exc
         self.on_notify, self.on_request = on_notify, on_request
+        self._jsonrpc = jsonrpc
         self._id, self._pending = 0, {}
         self._lock, self._wlock = threading.Lock(), threading.Lock()
         self._close_lock = threading.Lock()
@@ -540,7 +597,7 @@ class RpcProcess:
                 except Exception:  # noqa: BLE001
                     log.exception("rpc notification handler")
             elif "id" in m:
-                slot = self._pending.pop(m["id"], None)
+                slot = self._pending.get(m["id"])                # kept until waited on, so a caller can watch it
                 if slot:
                     slot["msg"] = m
                     slot["ev"].set()
@@ -560,24 +617,48 @@ class RpcProcess:
     def _send(self, msg: dict) -> None:
         try:
             with self._wlock:
-                self.p.stdin.write(json.dumps(msg) + "\n")
+                self.p.stdin.write(json.dumps({"jsonrpc": "2.0", **msg} if self._jsonrpc else msg) + "\n")
                 self.p.stdin.flush()
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise RpcError(f"app-server is gone: {exc}") from exc
 
-    def request(self, method: str, params: dict | None = None, timeout: float = 60) -> dict:
+    def send_request(self, method: str, params: dict | None = None) -> int:
+        """Send a request and return its id; the reply lands in `wait_reply`/`reply_ready`."""
         with self._lock:
             self._id += 1
             rid = self._id
-            slot = self._pending[rid] = {"ev": threading.Event()}
+            self._pending[rid] = {"ev": threading.Event()}
         self._send({"id": rid, "method": method, **({"params": params} if params is not None else {})})
+        return rid
+
+    def reply_ready(self, rid: int) -> bool:
+        """Has the reply for `rid` arrived? A long call (a whole turn) can be watched without blocking."""
+        slot = self._pending.get(rid)
+        return bool(slot is not None and slot["ev"].is_set())
+
+    def wait_reply(self, rid: int, timeout: float = 60) -> dict:
+        slot = self._pending.get(rid)
+        if slot is None:
+            raise RpcError("the request is no longer pending")
         if not slot["ev"].wait(timeout):
             self._pending.pop(rid, None)
-            raise RpcError(f"{method}: no reply within {timeout:.0f}s")
-        m = slot["msg"]
+            raise RpcError(f"no reply within {timeout:.0f}s")
+        m = slot.get("msg") or {}
+        self._pending.pop(rid, None)
         if "error" in m:
-            raise RpcRejected(f"{method}: {(m['error'] or {}).get('message', m['error'])}")
+            raise RpcRejected(f"{(m['error'] or {}).get('message', m['error'])}")
         return m.get("result") or {}
+
+    def request(self, method: str, params: dict | None = None, timeout: float = 60) -> dict:
+        rid = self.send_request(method, params)
+        try:
+            return self.wait_reply(rid, timeout)
+        except RpcRejected as exc:
+            msg = str(exc)
+            raise RpcRejected(msg if msg.startswith(f"{method}: ") else f"{method}: {msg}") from exc
+        except RpcError as exc:
+            msg = str(exc)
+            raise RpcError(msg if msg.startswith(f"{method}: ") else f"{method}: {msg}") from exc
 
     def notify(self, method: str, params: dict | None = None) -> None:
         self._send({"method": method, **({"params": params} if params is not None else {})})
@@ -627,12 +708,14 @@ class RpcProcess:
 
 
 def _codex_answer(m: dict) -> dict:
-    """Codex asks before something the sandbox does not allow: PGA never widens it."""
+    """Safe responses when there is no authorized turn to answer a server request."""
     meth = m.get("method", "")
     if meth in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
         return {"decision": "decline"}
     if meth in ("applyPatchApproval", "execCommandApproval"):
-        return {"decision": "denied"}
+        return {"decision": "abort"}
+    if meth == "item/permissions/requestApproval":
+        return {"permissions": {}, "scope": "turn"}
     if meth == "item/tool/requestUserInput":
         return {"answers": {}}
     raise RpcError(f"{meth} is not supported by PGA")
@@ -648,6 +731,9 @@ class CodexServer:
         self.rpc: RpcProcess | None = None
         self.loaded: set[str] = set()
         self.thread_defaults: dict[str, dict] = {}
+        self.workspace_peer = None
+        self.workspace_environment = None
+        self.environment_lock = threading.Lock()
         self.listeners: dict[str, queue.Queue] = {}
         self.approval_tasks = {}
         self.lock = threading.Lock()
@@ -658,10 +744,18 @@ class CodexServer:
         self.closing = False
 
     @classmethod
-    def get(cls, ad: "Adapter", full: bool = False, touch: bool = True) -> "CodexServer":
+    def get(cls, ad: "Adapter", full: bool = False, touch: bool = True, *, workspace_peer=None) -> "CodexServer":
         """One app server per agent (and a second one, with commands allowed, for projects you opened up)."""
         argv = ad.server_command(full=full) if full else ad.server_command()
         key = ad.name + (":full" if full else "")
+        if workspace_peer:
+            from pga.mesh.workspace import workspace_binary
+            binary = workspace_binary(argv[0])
+            if not binary:
+                raise LinkDown("workspace Codex CLI is unavailable")
+            key += ":workspace:" + workspace_peer
+            argv = [binary, *argv[1:], "--disable", "apps", "--disable", "plugins", "--disable", "computer_use",
+                    "--disable", "multi_agent", "--disable", "hooks", "--enable", "code_mode_host"]
         with cls._ALL_LOCK:
             s = cls._ALL.get(key)
             if s and s.argv != argv and (s.active_turns or s.active_ops):
@@ -674,6 +768,7 @@ class CodexServer:
                     s.closing = True
                     s.close()
                 s = cls._ALL[key] = cls(ad.name, argv, ad.env())
+                s.workspace_peer = workspace_peer
             if touch:
                 s.last_used = time.monotonic()
         s.ensure()
@@ -749,9 +844,13 @@ class CodexServer:
                     return
                 self.loaded.clear()
                 self.thread_defaults.clear()
+                self.workspace_environment = None
                 self.rpc = RpcProcess(self.argv, self.env, str(Path.home()), self._notify, self._answer)
                 try:
-                    self.rpc.request("initialize", {"clientInfo": {"name": "pga", "title": "PGA", "version": "0.1"}}, 30)
+                    params = {"clientInfo": {"name": "pga", "title": "PGA", "version": "0.1"}}
+                    if self.workspace_peer:
+                        params["capabilities"] = {"experimentalApi": True}
+                    self.rpc.request("initialize", params, 30)
                     self.rpc.notify("initialized")
                 except LinkDown:
                     self.rpc.close()
@@ -760,17 +859,30 @@ class CodexServer:
 
     def _answer(self, m: dict) -> dict:
         p = m.get("params") or {}
-        task = self.approval_tasks.get(p.get("threadId"))
-        if task and task.permissions == AUTO and m.get("method") in (
-                "item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
-            from pga.agents import approvals
-            allowed = approvals.request(task, {"method": m["method"], "command": p.get("command"),
-                                               "reason": p.get("reason"), "cwd": p.get("cwd"),
-                                               "changes": p.get("changes")})
-            return {"decision": "accept" if allowed else "decline"}
-        return _codex_answer(m)
+        method = m.get("method")
+        task = self.approval_tasks.get(p.get("threadId") or p.get("conversationId"))
+        legacy = method in ("applyPatchApproval", "execCommandApproval")
+        permissions = method == "item/permissions/requestApproval"
+        if not task or not (legacy or permissions or method in (
+                "item/commandExecution/requestApproval", "item/fileChange/requestApproval")):
+            return _codex_answer(m)
+        from pga.agents import approvals
+        details = {k: p[k] for k in ("command", "reason", "cwd", "grantRoot", "changes", "fileChanges",
+                   "permissions", "networkApprovalContext", "commandActions") if p.get(k) is not None}
+        if "cwd" not in details and task.workspace:
+            details["cwd"] = task.workspace
+        allowed = task.permissions == FULL or (task.permissions == AUTO and approvals.request(task, {"method": method, **details}))
+        if permissions:
+            return {"permissions": (p.get("permissions") or {}) if allowed else {}, "scope": "turn"}
+        if legacy:
+            return {"decision": "approved" if allowed else "abort"}
+        return {"decision": "accept" if allowed else "decline"}
 
     def _notify(self, m: dict) -> None:
+        if m.get("method") == "account/rateLimits/updated":
+            from pga.agents import quota, quota_pacing
+            quota_pacing.observe(quota.session_root(self.env), (m.get("params") or {}).get("rateLimits"), time.time())
+            return
         if m.get("method") == "_closed":
             for q in list(self.listeners.values()):
                 q.put(m)
@@ -824,24 +936,54 @@ class CodexServer:
             log.info("Codex historical fork unavailable: %s", exc)
         return None
 
+    def remote_environment(self):
+        import asyncio
+        from urllib.parse import unquote, urlsplit
+        from pga.mesh.iroh_runtime import operator_command
+
+        url = asyncio.run(operator_command({"action": "workspace", "peer": self.workspace_peer}))
+        identity = "pga-" + hashlib.sha256(url.encode()).hexdigest()[:32]
+        with self.environment_lock:
+            if identity != self.workspace_environment:
+                self.rpc.request("environment/add", {"environmentId": identity, "execServerUrl": url,
+                                 "connectTimeoutMs": 25000}, 30)
+                self.workspace_environment = identity
+            info = self.rpc.request("environment/info", {"environmentId": identity}, 30)
+        path = urlsplit(info.get("cwd") or "")
+        if path.scheme != "file" or path.netloc or not path.path.startswith("/"):
+            raise ValueError("execution device did not provide a workspace")
+        return {"environmentId": identity, "cwd": unquote(path.path)}
+
     def turn(self, ad: "Adapter", task: AgentTask) -> AgentResult:
         """One turn on a thread: the conversation's own thread (kept, resumable) or a fresh ephemeral one."""
         from pga.agents import live
-        lid, conv = task.meta.get("live_id"), task.meta.get("conversation")
+        lid, conv = task.meta.get("live_id"), task.meta.get("native_chat_key") or task.meta.get("conversation")
         sandbox = "danger-full-access" if task.permissions == FULL else "workspace-write" if task.permissions in (AUTO, WORKSPACE_WRITE) else "read-only"   # 完全: as in your terminal
         cwd = task.workspace or tempfile.mkdtemp(prefix="pga-agent-")
+        environment = self.remote_environment() if self.workspace_peer else None
+        if environment and task.meta.get("workspace_path"):
+            environment["cwd"] = task.meta["workspace_path"]
+        environments = {"environments": [environment]} if environment else {}
+        tool_cwd = environment["cwd"] if environment else cwd
         model = task.meta.get("model") or ad.config.get("model")
-        effort = task.meta.get("effort") or ad.config.get("reasoning")
+        effort = task.meta.get("effort")
+        if not task.meta.get("model") or model == ad.config.get("model"):
+            effort = effort or ad.config.get("reasoning")
         used_model = None
         tid, fresh = (thread_for(self.name, conv) if conv else None), True
         fork_input = None
         defaults = self.thread_defaults.get(tid, {})
-        if tid and tid in self.loaded and _SEEN_PERMS.get(f"{self.name}|{conv}") == task.permissions:
+        previous = _SEEN_WORKSPACE.get(f"{self.name}|{conv}", (None, None))
+        if tid and tid in self.loaded and previous[0] == task.permissions:
             fresh = False
-        elif tid:
+        thread_options = {}
+        if environment and fresh:
+            servers = self.rpc.request("config/read", {"cwd": cwd}, 15)["config"].get("mcp_servers") or {}
+            thread_options["config"] = {"mcp_servers": {name: {"enabled": False} for name in servers}}
+        if tid and fresh:
             try:
                 resumed = self.rpc.request("thread/resume", {"threadId": tid, "cwd": cwd, "sandbox": sandbox, "approvalPolicy": "on-request" if task.permissions == AUTO else "never",
-                                                   "excludeTurns": True}, 60)
+                                                   "excludeTurns": True, **thread_options}, 60)
                 defaults = {k: resumed.get(k) for k in ("reasoningEffort", "model")}
                 self.thread_defaults[tid] = defaults
                 self.loaded.add(tid)
@@ -851,7 +993,7 @@ class CodexServer:
                 tid = None
         if not tid:
             params: dict[str, Any] = {"cwd": cwd, "sandbox": sandbox, "approvalPolicy": "on-request" if task.permissions == AUTO else "never", "ephemeral": not conv,
-                                      "serviceName": "PGA"}
+                                      "serviceName": "PGA", **environments, **thread_options}
             if task.system.strip():
                 params["developerInstructions"] = task.system.strip()
             if model:
@@ -869,10 +1011,13 @@ class CodexServer:
             if conv:
                 _put("threads", f"{self.name}|{conv}", tid)
         text = (_resume_text(task, tid) if not fresh else task.prompt).strip()
-        if conv and not fresh and _SEEN_PERMS.get(f"{self.name}|{conv}") != task.permissions:   # resumed with other access: say so
-            text = f"{_perm_note(task.permissions, cwd)}\n\n{text}"
+        if conv and not fresh and previous != (task.permissions, cwd):
+            text = f"{_perm_note(task.permissions, tool_cwd)}\n\n{text}"
+        if environment:
+            text = ("[PGA remote workspace] Use the selected execution environment for shell and files. "
+                    f"Its working directory is {tool_cwd}.\n\n" + text)
         if conv:
-            _SEEN_PERMS[f"{self.name}|{conv}"] = task.permissions
+            _SEEN_WORKSPACE[f"{self.name}|{conv}"] = (task.permissions, cwd)
         if task.want_json:
             text += "\n\nReply with JSON only."
         q: queue.Queue = queue.Queue()
@@ -882,9 +1027,9 @@ class CodexServer:
             # A loaded/resumed thread can retain its old sandbox. Set the effective
             # permissions on every turn, including permission downgrades and cwd changes.
             policy = {"type": "dangerFullAccess"} if task.permissions == FULL else (
-                {"type": "workspaceWrite", "writableRoots": [os.path.abspath(cwd)]}
+                {"type": "workspaceWrite", "writableRoots": [os.path.abspath(tool_cwd)]}
                 if task.permissions in (AUTO, WORKSPACE_WRITE) else {"type": "readOnly"})
-            params = {"threadId": tid, "cwd": cwd, "sandboxPolicy": policy,
+            params = {"threadId": tid, "cwd": cwd, "sandboxPolicy": policy, **environments,
                       "approvalPolicy": "on-request" if task.permissions == AUTO else "never", "input": fork_input or (
                           [{"type": "text", "text": text}] + [{"type": "localImage", "path": str(p)} for p in task.meta.get("images") or []])}
             if model:
@@ -901,6 +1046,7 @@ class CodexServer:
                 recorded_effort = next((m.get("default_effort") for m in models
                                         if m["id"] == (model or defaults.get("model"))), None)
             live.set_extra(lid, "effort", recorded_effort or "default")
+            effective_model = model or used_model or defaults.get("model")
             turn_id = self.rpc.request("turn/start", params, 60)["turn"]["id"]
             rpc = self.rpc
             def steer_input(text):
@@ -929,7 +1075,7 @@ class CodexServer:
                         pass
                     said = (live.text(lid) or "".join(deltas)).strip()       # exactly what you saw so far
                     return AgentResult(ok=bool(said), text=said, status="STOPPED", error=None if said else "你停止了生成",
-                                       session_id=tid, model=str(model or used_model or "") or None, data={"stopped": True, "via": "app-server"})
+                                       session_id=tid, model=str(effective_model or "") or None, data={"stopped": True, "via": "app-server"})
                 try:
                     m = q.get(timeout=min(left, 0.5))
                 except queue.Empty:
@@ -943,12 +1089,19 @@ class CodexServer:
                 if meth == "item/agentMessage/delta":
                     deltas.append(p.get("delta") or "")
                     live.append(lid, p.get("delta") or "")
+                elif meth in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
+                    delta = str(p.get("delta") or p.get("text") or "")
+                    if delta:
+                        live.step_think_delta(lid, delta, call=str(p.get("itemId") or "") or None)
                 elif meth == "item/started" and (p.get("item") or {}).get("type") == "commandExecution":
                     item = p["item"]
                     live.step(lid, {"t": "tool", "tool": "Bash", "id": item.get("id"),
-                                    "title": " ".join(str(item.get("command") or "").split())[:200]})
+                                    "title": " ".join(str(item.get("command") or "").split())[:200],
+                                    **({"sandbox": True} if task.permissions != FULL else {})})
                 elif meth == "item/started" and (p.get("item") or {}).get("type") == "fileChange":
                     live.file_change(lid, p["item"], completed=False)
+                elif meth == "item/started" and (p.get("item") or {}).get("type") in ("mcpToolCall", "dynamicToolCall"):
+                    live.codex_tool_step(lid, p["item"], completed=False)
                 elif meth == "item/commandExecution/outputDelta":
                     live.step_output(lid, str(p.get("itemId") or ""), str(p.get("delta") or ""))
                 elif meth == "item/started" and (p.get("item") or {}).get("type") == "contextCompaction":
@@ -960,6 +1113,13 @@ class CodexServer:
                     if kind == "contextCompaction":
                         compaction = {"status": "completed"}
                         live.set_extra(lid, "compaction", compaction)
+                    elif kind == "reasoning":
+                        summary_parts = item.get("summary")
+                        if isinstance(summary_parts, list):
+                            rtext = "\n".join(str(s.get("text") or s) if isinstance(s, dict) else str(s) for s in summary_parts if s)
+                        else:
+                            rtext = str(item.get("text") or summary_parts or "")
+                        live.step_think_done(lid, call=str(item.get("id") or "") or None, text=rtext)
                     elif kind == "agentMessage":
                         finals.append(str(item.get("text") or ""))
                         live.append(lid, "\n")
@@ -967,14 +1127,21 @@ class CodexServer:
                         title = live.file_change(lid, item, completed=True)
                         live.append(lid, "→ Edit " + title + "\n")
                     elif kind == "commandExecution":
-                        live.step_done(lid, str(item.get("id") or ""), error=bool(item.get("exitCode")))
+                        ec = item.get("exitCode")
+                        live.step_done(lid, str(item.get("id") or ""), error=bool(ec),
+                                       exit_code=int(ec) if isinstance(ec, int) and not isinstance(ec, bool) else None)
                         live.append(lid, f"$ {' '.join(str(item.get('command') or '').split())[:200]}\n")
+                    elif kind in ("mcpToolCall", "dynamicToolCall"):
+                        live.codex_tool_step(lid, item, completed=True)
                     elif kind == "webSearch":
                         live.step(lid, {"t": "tool", "tool": "WebSearch", "id": item.get("id"), "secs": 0,
                                         "title": str(item.get("query") or "")[:200]})
                         live.append(lid, f"（搜索）{str(item.get('query') or '')[:200]}\n")
                 elif meth == "turn/diff/updated":
                     live.code_diff(lid, p.get("diff"))
+                elif meth == "model/rerouted" and p.get("toModel"):
+                    effective_model = p["toModel"]
+                    live.set_extra(lid, "model", effective_model)
                 elif meth == "thread/tokenUsage/updated":
                     usage = p.get("tokenUsage")
                     live.set_extra(lid, "usage", usage)
@@ -997,7 +1164,7 @@ class CodexServer:
         out = (finals[-1] if finals else "".join(deltas)).strip()
         ok = bool(out) and not err
         return AgentResult(ok=ok, text=out, error=None if ok else (err or "no answer"), status="SUCCEEDED" if ok else "FAILED",
-                           session_id=tid, model=str(model or used_model or "") or None,
+                           session_id=tid, model=str(effective_model or "") or None,
                            data={"via": "app-server", "thread": tid, "turn_id": turn_id, "effort": recorded_effort or "default", **({"usage": usage} if usage else {}),
                                  **({"compaction": compaction} if compaction else {})})
 
@@ -1005,7 +1172,7 @@ class CodexServer:
 # ---------------------------------------------------------------- stream-json sessions (Claude Code / CodeBuddy)
 
 
-_SEEN_PERMS: dict[str, str] = {}             # agent|conversation → the access level its session last ran with
+_SEEN_WORKSPACE: dict[str, tuple[str, str]] = {}  # access and working directory last communicated to this session
 
 
 def _perm_note(perms: str, cwd: str) -> str:
@@ -1057,7 +1224,7 @@ class StreamSession:
 
     @classmethod
     def ask(cls, ad: "Adapter", task: AgentTask) -> AgentResult:
-        conv = str(task.meta["conversation"])
+        conv = str(task.meta.get("native_chat_key") or task.meta["conversation"])
         key = f"{ad.name}|{conv}"
         with cls._ALL_LOCK:
             s = cls._ALL.get(key)
@@ -1070,11 +1237,11 @@ class StreamSession:
                 s = cls._ALL[key] = cls(ad, conv, task)
         cont = warm or s.resumed
         text = _resume_text(task, s.session_id) if cont else None
-        if text and not warm and _SEEN_PERMS.get(key) != task.permissions:
+        if text and not warm and _SEEN_WORKSPACE.get(key) != (task.permissions, s.cwd):
             # a resumed session (or one whose access you just changed): its earlier turns may have had fewer tools, and
             # the model goes by them — say plainly what it can do now, so it does not refuse what it is now allowed
             text = f"{_perm_note(task.permissions, s.cwd)}\n\n{text}"
-        _SEEN_PERMS[key] = task.permissions
+        _SEEN_WORKSPACE[key] = (task.permissions, s.cwd)
         try:
             return cls._carry_on(s, ad, task, s.send(ad, task, text))
         except LinkDown:
@@ -1267,27 +1434,47 @@ def api_chat(ad: "Adapter", task: AgentTask) -> AgentResult:
         raise LinkDown("no API key")
     messages = [{"role": "user" if h.get("role") == "user" else "assistant", "content": str(h.get("text") or "")}
                 for h in (task.meta.get("history") or []) if str(h.get("text") or "").strip()]
-    ask = (task.meta.get("new_text") or task.prompt) + ("\n\nReply with JSON only." if task.want_json else "")
+    while messages and messages[0]["role"] != "user":
+        messages.pop(0)
+    ask = task.meta.get("new_text") or task.prompt
+    if task.meta.get("earlier"):
+        if messages:
+            messages[0]["content"] = task.meta["earlier"] + "\n\n" + messages[0]["content"]
+        else:
+            ask = task.prompt  # already includes the historical summary
+    if task.want_json:
+        ask += "\n\nReply with JSON only."
     pics = _image_blocks(task.meta.get("images") or [])
     messages.append({"role": "user", "content": [*pics, {"type": "text", "text": ask}] if pics else ask})
-    while len(messages) > 1 and messages[0]["role"] != "user":
-        messages.pop(0)
     lid, model = task.meta.get("live_id"), str(task.meta.get("model") or api.get("model") or "claude-sonnet-5-5")
     if api.get("type", "anthropic") != "anthropic":
         raise LinkDown("only the Anthropic API is wired for agents")
     import anthropic
     client = anthropic.Anthropic(api_key=key, base_url=api.get("base_url") or None, timeout=task.timeout_s)
-    system = task.system + (f"\n\n{task.meta['earlier']}" if task.meta.get("earlier") and len(messages) > 1 else "")   # older turns, folded (pga.fold)
+    effort = task.meta.get("effort")
+    if task.meta.get("model"):
+        from pga.agents.options import options
+        cli_models = options(ad.name, ad, ad.config)["models"]
+        selected = next((m for m in cli_models if m["id"] == model or model in m.get("aliases", ())), {})
+        model = selected.get("api_model") or model
+        if not model.startswith("claude-") or "[" in model:
+            raise LinkDown("当前 CLI 模型没有对应的 Anthropic API 模型 ID")
+    system = task.system
     parts: list[str] = []
     try:
         with client.messages.stream(model=model, max_tokens=int(api.get("max_tokens", 4000)), messages=messages,
-                                    **({"system": system} if system.strip() else {})) as s:
+                                    **({"system": system} if system.strip() else {}),
+                                    **({"output_config": {"effort": effort}} if effort else {})) as s:
             for piece in s.text_stream:
                 parts.append(piece)
                 live.append(lid, piece)
                 if live.stopped(lid):
                     break
             final = None if live.stopped(lid) else s.get_final_message()
+    except (anthropic.NotFoundError, anthropic.BadRequestError) as exc:
+        if task.meta.get("model") or effort:
+            raise LinkDown("Anthropic API 未接受所选模型或档位") from exc
+        raise
     except anthropic.AuthenticationError as exc:
         raise LinkDown(f"API key 无效：{exc}") from exc
     except anthropic.APIConnectionError as exc:
@@ -1344,9 +1531,11 @@ class HermesApi:
         import httpx
 
         from pga.agents import live
-        lid, conv = task.meta.get("live_id"), task.meta.get("conversation")
+        lid, conv = task.meta.get("live_id"), task.meta.get("native_chat_key") or task.meta.get("conversation")
         sid = f"pga-{hashlib.sha256(f'{ad.name}|{conv}'.encode()).hexdigest()[:20]}" if conv else f"pga-{uuid.uuid4().hex[:20]}"
-        cont = bool(conv and session_for(ad.name, conv))
+        stored = session_for(ad.name, conv) if conv else None
+        sid = stored or sid
+        cont = bool(stored)
         body: dict[str, Any] = {"input": (_resume_text(task, sid) if cont else task.prompt)
                                 + ("\n\nReply with JSON only." if task.want_json else ""), "session_id": sid}
         if task.system.strip():

@@ -1,0 +1,29 @@
+name: PGACompanion
+options:
+  bundleIdPrefix: net.pga
+  deploymentTarget:
+    iOS: "17.5"
+packages:
+  iroh-ffi:
+    url: https://github.com/n0-computer/iroh-ffi
+    exactVersion: 1.2.0
+targets:
+  PGACompanion:
+    type: application
+    platform: iOS
+    sources:
+      - PGACompanion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.pga.companion
+        PRODUCT_NAME: PGA Companion
+        SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: PGACompanion/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - package: iroh-ffi
+        product: IrohLib
+      - sdk: SystemConfiguration.framework
+      - sdk: Network.framework
+      - sdk: WebKit.framework
+      - sdk: Security.framework

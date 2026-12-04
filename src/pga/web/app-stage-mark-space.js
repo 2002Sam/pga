@@ -61,14 +61,14 @@ function stCaptureMarkSpace(mark) {
       'file','readingKey','managerProject','creationGroup','from','branchFrom','branchKey','branchParent']) : null,
   }));
   return {visible, windows, width:scene.width, height:scene.height, mode:ST.mapMode,
-    list:!!ST.listOpen, shift:ST.shift, lead:ST.sortLead, catOpen:[...(ST.catOpen || [])],
+    shift:ST.shift, lead:ST.sortLead, catOpen:[...(ST.catOpen || [])],
     slots:(ST.units || []).filter(u => !u.hide && u.open).map(u => ({members:stMarkUnitMembers(u), x:u.x, w:u.w}))};
 }
 function stMarkSpaceChanged(mark, scene) {
   const s = mark.space;
   const scale = scene.width / s.width, height = scene.height / s.height;
   const visible = stMarkVisible(scene, mark.left * scale);
-  if (s.list !== !!ST.listOpen || visible.length !== s.visible.length) return true;
+  if (visible.length !== s.visible.length) return true;
   return s.visible.some(old => {
     const id = s.ids?.[old.id] || old.id;
     const r = visible.find(n => n.id === id && (!old.identity || n.identity === old.identity))
@@ -96,10 +96,6 @@ function stRestoreMarkSpace(mark) {
     if (n) { ids[row.id] = n.id; mounted.set(n.id, n); }
   }
   const mapped = id => ids[id] || id;
-  if (s.list !== !!ST.listOpen) {
-    stDropToggle(s.list);
-    clearTimeout(ST.listFocusTimer); // The next navigation key still belongs to the stage.
-  }
   const arena = stArena(), scale = arena.w / s.width;
   // Keep the object, iframe and current conversation data of every surviving window.
   for (const row of s.windows) {
@@ -130,8 +126,10 @@ function stRestoreMarkSpace(mark) {
     if (n.mini) n.mini = false;
     if (n.par && mounted.has(n.par)) delete n.par;
   }
-  const manager = s.visible.map(r => mounted.get(mapped(r.id))).find(n => n?.managerProject);
-  if (manager) stPmActivate(manager);
+  for (const r of s.visible) {
+    const manager = mounted.get(mapped(r.id));
+    if (manager?.managerProject) stPmActivate(manager);
+  }
   s.ids = ids;
   ST.shift = s.shift; ST.sortLead = s.lead; ST.sortAnchor = null;
   if (ST.mapMode !== s.mode) {

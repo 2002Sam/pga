@@ -11,14 +11,22 @@ const caK = (n) => kfmt(n || 0);
 function activityLiveHtml(clock = liveSecs()) {
   const lv = S.live?.run;
   if (!(S.sending || S.regenBusy)) return "";
-    const { steps, words } = parseSteps(lv?.text);
-    return `<section class="cact-s ca-live"><h4>${L("正在进行", "Running now")}<span>${clock}s</span></h4>
-      <div class="ca-row"><b>${esc(lv?.agent ? agentLabel(lv.agent) : L("正在分配 agent…", "Picking an agent…"))}</b><em>${esc(lv?.env?.model || "")}</em>
-        <small>${steps.length ? esc(`${steps.length} ${L("步", "steps")} · ${steps[steps.length - 1].tool} ${steps[steps.length - 1].target || ""}`) : words ? L("正在写回答", "Writing") : L("在想", "Thinking")}</small></div></section>`;
+  const parsed = lv?.steps?.length ? null : parseSteps(lv?.text);
+  const steps = (lv?.steps || []).length ? lv.steps : parsed.steps;
+  const last = steps[steps.length - 1];
+  const summary = last && typeof stepSummaryText === "function"
+    ? `${steps.length} ${L("步", "steps")} · ${stepSummaryText(last, { running: last.secs == null && !last.error })}`
+    : steps.length ? `${steps.length} ${L("步", "steps")} · ${last.tool} ${last.target || ""}`
+    : parsed.words ? L("正在写回答", "Writing") : L("正在思考", "Thinking");
+  return `<section class="cact-s ca-live"><h4>${L("正在进行", "Running now")}<span>${clock}s</span></h4>
+    <div class="ca-row"><b>${esc(lv?.agent ? agentLabel(lv.agent) : L("正在分配 agent…", "Picking an agent…"))}</b><em>${esc(lv?.env?.model || "")}</em>
+      <small>${esc(summary)}</small></div></section>`;
 }
 function refreshActivityLive() {
-  if (S.view !== "chats" || document.hidden || S.stageDormant || S.stageMotion) return;
-  const box = $("#cactBody"), section = box?.querySelector(".ca-live");
+  if (S.view !== "chats" || document.hidden || S.stageDormant || S.stageMotion || globalThis.liveInputDelay?.()) return;
+  const box = $("#cactBody");
+  if (!box || box.closest?.("details")?.open === false) return;
+  const section = box.querySelector(".ca-live");
   if (!section) return;
   const signature = activityLiveHtml(0);
   if (box._liveSignature === signature) return;
@@ -27,7 +35,7 @@ function refreshActivityLive() {
 }
 
 function renderActivity() {
-  const box = $("#cactBody"); if (!box) return;
+  const box = $("#cactBody"); if (!box || !box.closest("details")?.open) return;
   if (S.view !== "chats") return;
   const key = S.chat, turns = (key && S.chatTurns[key]) || [], agents = turns.filter((t) => t.role === "agent" && t.run);
   if (S.lineView || S.imp || S.treeItem) {
@@ -92,6 +100,9 @@ function renderActivity() {
   html += `<section class="cact-s"><h4>${L("桌面与屏幕", "Desktop and screen")}<span>${screen.length}</span></h4>${screen.slice(-15).reverse().map((x) => `<div class="ca-file"><span>🖥</span><code title="${esc(x.target)}">${esc(x.tool)} ${esc(x.target)}</code></div>`).join("") || `<div class="ca-empty">${L("这段对话里 agent 没有看屏幕或操作桌面。", "No screen or desktop use in this conversation.")}</div>`}</section>`;
   box.innerHTML = html; box._liveSignature = activityLiveHtml(0);
 }
+document.addEventListener("toggle", e => {
+  if (e.target.open && e.target.matches("#cact > details.cdet")) renderActivity();
+}, true);
 const _rcAct = renderChat;
 renderChat = function () { _rcAct(); renderActivity(); };
 setInterval(refreshActivityLive, 1000);

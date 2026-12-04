@@ -31,3 +31,40 @@ getResolve({current: {access: 'auto', folder: ''}, mcp_servers: []});
 await retried;
 assert.equal(ctx.S.acc['chat:b'].access, 'auto', 'failed loads can be retried');
 console.log('Permission UI: stale GET, refresh and retry passed');
+
+// Select a paired home from the composer even if a later probe is still pending.
+const children = [];
+function element() {
+  return {style: {}, dataset: {}, children: [], isConnected: true, addEventListener(type, fn) { (this[type] ||= []).push(fn); }, setAttribute() {},
+    append(...items) { this.children.push(...items); }, prepend(item) { this.children.unshift(item); },
+    replaceChildren(...items) { this.children = items; }, getBoundingClientRect() { return {width: 200, left: 0, top: 80, bottom: 100}; }};
+}
+const homeCache = new Map();
+ctx.store = {get: k => homeCache.get(k), set: (k,v) => homeCache.set(k,v)};
+Object.assign(ctx, {innerWidth: 800, innerHeight: 600, esc: x => x});
+Object.assign(ctx.document, {createElement: element, body: {appendChild: el => children.push(el)}});
+const device = {id: 'device-' + 'a'.repeat(32), name: 'July'};
+let offline = false;
+ctx.api = async (url, opts) => {
+  if (url.endsWith('/recent')) return [];
+  if (url.endsWith('/mesh/status')) return {devices:[device]};
+  if (url.includes('/device-pages/')) {
+    if (offline) throw Error('offline');
+    return {path:'/home/sam', dirs:['PGA']};
+  }
+  assert.equal(opts.method, 'PUT');
+  return opts.body;
+};
+await ctx.folderMenu(element(), 'chat:a');
+await new Promise(resolve => setImmediate(resolve));
+const heading = children.at(-1).children[0];
+assert.equal(heading.children[0].type, 'button');
+assert.equal(children.at(-1).children[1].children[0].children.at(-1).dataset.state, 'online');
+await children.at(-1).children[1].children[0].onclick();
+assert.equal(ctx.remoteFolderLabel(ctx.S.acc['chat:a']), 'July · /home/sam');
+offline = true;
+await ctx.folderMenu(element(), 'chat:b');
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(children.at(-1).children[1].children[0].children.at(-1).dataset.state, 'offline');
+await children.at(-1).children[1].children[0].onclick();
+assert.equal(ctx.remoteFolderLabel(ctx.S.acc['chat:b']), 'July · /home/sam');

@@ -10,14 +10,116 @@
      version. */
 
 const PAD = { text: "", rev: 0, sent: [], path: "", open: (() => { try { return localStorage.getItem("pga_pad") !== "0"; } catch { return true; } })(),
-  agent: (() => { try { return localStorage.getItem("pga_pad_agent") || "auto"; } catch { return "auto"; } })(), saveT: null, loaded: false,
+  agent: "auto", saveT: null, loaded: false,
   w: (() => { try { return Number(localStorage.getItem("pga_pad_w")) || 300; } catch { return 300; } })() };
 
-function paraRanges(t) {                          // each idea: where it starts and ends in the page
-  const out = [], re = /\n[ \t]*\n\s*/g; let last = 0, m;
-  const push = (a, b) => { while (a < b && /\s/.test(t[a])) a++; while (b > a && /\s/.test(t[b - 1])) b--; if (b > a) out.push({ start: a, end: b, text: t.slice(a, b) }); };
-  while ((m = re.exec(t))) { push(last, m.index); last = m.index + m[0].length; }
-  push(last, t.length); return out;
+function padFenceOpen(line) {
+  let m;
+  if ((m = line.match(/^ {0,3}(<{3,})[ \t]*$/))) return { ch: "<", len: m[1].length };
+  if ((m = line.match(/^ {0,3}(`{3,})[^`]*$/))) return { ch: "`", len: m[1].length };
+  if ((m = line.match(/^ {0,3}(~{3,}).*$/))) return { ch: "~", len: m[1].length };
+  return null;
+}
+function padFenceClose(line, fence) {
+  const re = fence.ch === "<" ? /^ {0,3}(>{3,})[ \t]*$/ : fence.ch === "`" ? /^ {0,3}(`{3,})[ \t]*$/ : /^ {0,3}(~{3,})[ \t]*$/;
+  const m = line.match(re);
+  return !!(m && m[1].length >= fence.len);
+}
+function paraRanges(t) {                          // each idea: where it starts and ends in the page (fenced blocks stay whole)
+  const src = String(t || ""), out = [];
+  const push = (a, b) => {
+    while (a < b && /\s/.test(src[a])) a++;
+    while (b > a && /\s/.test(src[b - 1])) b--;
+    if (b > a) out.push({ start: a, end: b, text: src.slice(a, b) });
+  };
+  let pos = 0, pStart = -1, pEnd = -1, fence = null;
+  while (pos <= src.length) {
+    const nl = src.indexOf("\n", pos), end = nl < 0 ? src.length : nl;
+    const line = src.slice(pos, end).replace(/\r$/, "");
+    if (fence) {
+      if (pStart < 0) pStart = pos;
+      pEnd = end;
+      if (padFenceClose(line, fence)) fence = null;
+    } else if (/^[ \t]*$/.test(line)) {
+      if (pStart >= 0) { push(pStart, pEnd); pStart = -1; pEnd = -1; }
+    } else {
+      if (pStart < 0) pStart = pos;
+      pEnd = end;
+      fence = padFenceOpen(line);
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  if (pStart >= 0) push(pStart, pEnd);
+  return out;
+}
+function padUnwrapPasteFences(t) {
+  const lines = String(t || "").replace(/\r\n?/g, "\n").split("\n"), out = [];
+  let codeFence = null, pasteLen = 0, pasteOpen = "", pasteBuf = [];
+  for (const line of lines) {
+    if (pasteLen) {
+      if (padFenceClose(line, { ch: "<", len: pasteLen })) { out.push(...pasteBuf); pasteLen = 0; pasteOpen = ""; pasteBuf = []; }
+      else pasteBuf.push(line);
+      continue;
+    }
+    if (codeFence) {
+      out.push(line);
+      if (padFenceClose(line, codeFence)) codeFence = null;
+      continue;
+    }
+    const opened = padFenceOpen(line);
+    if (opened && opened.ch === "<") { pasteLen = opened.len; pasteOpen = line; pasteBuf = []; }
+    else { if (opened) codeFence = opened; out.push(line); }
+  }
+  if (pasteLen) { out.push(pasteOpen, ...pasteBuf); }
+  return out.join("\n");
+}
+function padInsideFence(t, offset) {
+  const before = String(t || "").slice(0, Math.max(0, offset)).replace(/\r\n?/g, "\n");
+  let fence = null;
+  for (const line of before.split("\n")) {
+    if (fence) { if (padFenceClose(line, fence)) fence = null; }
+    else fence = padFenceOpen(line);
+  }
+  return !!fence;
+}
+function padWrapPastedText(plain, fullText, selStart, selEnd) {
+  const norm = String(plain || "").replace(/\r\n?/g, "\n");
+  const trimmed = norm.trim();
+  if (!/\n[ \t]*\n/.test(trimmed)) return null;
+  if (paraRanges(trimmed).length <= 1) return null;
+  if (padInsideFence(fullText, selStart)) return null;
+  const body = norm.replace(/^\n+|\n+$/g, "");
+  let k = 3;
+  for (const line of body.split("\n")) {
+    const m = line.match(/^ {0,3}(<{3,}|>{3,})[ \t]*$/);
+    if (m) k = Math.max(k, m[1].length + 1);
+  }
+  const before = String(fullText || "").slice(0, selStart), after = String(fullText || "").slice(selEnd);
+  const pre = before && !before.endsWith("\n") ? "\n" : "";
+  const post = after && !after.startsWith("\n") ? "\n" : "";
+  return `${pre}${"<".repeat(k)}\n${body}\n${">".repeat(k)}${post}`;
+}
+function padInsertText(el, text, start, end) {
+  const prev = el.value;
+  if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+    try {
+      el.focus?.();
+      el.setSelectionRange?.(start, end);
+      if (document.execCommand("insertText", false, text) && el.value !== prev) return;
+    } catch {}
+  }
+  if (typeof el.setRangeText === "function") el.setRangeText(text, start, end, "end");
+  else {
+    el.value = prev.slice(0, start) + text + prev.slice(end);
+    el.setSelectionRange?.(start + text.length, start + text.length);
+  }
+}
+function padSelection(t) {
+  if (!t || t.selectionStart == null || t.selectionEnd == null || t.selectionEnd <= t.selectionStart) return null;
+  const raw = String(t.value || "").slice(t.selectionStart, t.selectionEnd);
+  if (!raw.trim()) return null;
+  return { start: t.selectionStart, end: t.selectionEnd, text: raw.trim() };
 }
 const grams = (s) => { const g = new Set(); s = s.replace(/\s+/g, ""); for (let i = 0; i < s.length - 1; i++) g.add(s.slice(i, i + 2)); return g; };
 const like = (a, b) => { const x = grams(a), y = grams(b); if (!x.size || !y.size) return 0; let n = 0; for (const g of x) if (y.has(g)) n++; return n / (x.size + y.size - n); };
@@ -25,9 +127,9 @@ const like = (a, b) => { const x = grams(a), y = grams(b); if (!x.size || !y.siz
 /* which handed-out idea each paragraph is (the text as sent, or the paragraph it became when you edited it) */
 function padMatch() {
   const ps = paraRanges(PAD.text), used = new Set(), of = new Map();
-  for (const s of PAD.sent) { const i = ps.findIndex((p, j) => !used.has(j) && p.text === s.text); if (i >= 0) { used.add(i); of.set(i, s); } }
+  for (const s of PAD.sent) { if (s.custom) continue; const i = ps.findIndex((p, j) => !used.has(j) && p.text === s.text); if (i >= 0) { used.add(i); of.set(i, s); } }
   for (const s of PAD.sent) {
-    if ([...of.values()].includes(s)) continue;
+    if (s.custom || [...of.values()].includes(s)) continue;
     let best = -1, sc = .5; ps.forEach((p, j) => { if (!used.has(j)) { const v = like(p.text, s.text); if (v > sc) { sc = v; best = j; } } });
     if (best >= 0) { used.add(best); of.set(best, s); if (s.text !== ps[best].text) { s.text = ps[best].text; s.pending = true; padEdited(s); } }
   }
@@ -51,9 +153,23 @@ function padMount() {
   padLayout();
   $("#padText").addEventListener("input", () => { PAD.text = $("#padText").value; padPaint(); padSave(); });
   $("#padText").addEventListener("scroll", () => { $("#padBg").scrollTop = $("#padText").scrollTop; });
+  $("#padText").addEventListener("paste", (e) => {
+    const plain = e.clipboardData?.getData("text/plain");
+    if (!plain) return;
+    const t = $("#padText");
+    const start = t.selectionStart ?? t.value.length, end = t.selectionEnd ?? start;
+    const wrapped = padWrapPastedText(plain, t.value, start, end);
+    if (!wrapped) return;
+    e.preventDefault();
+    padInsertText(t, wrapped, start, end);
+    PAD.text = t.value; padPaint(); padSave();
+    if (typeof toast === "function") toast(L("已将粘贴的多段内容合并为单条输入（删去 <<< >>> 可拆分）", "Kept pasted paragraphs as one input (remove <<< >>> to split)"));
+  });
   $("#padText").addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); padSend(); } });
   $("#padText").addEventListener("keyup", padPaint); $("#padText").addEventListener("click", padPaint);
-  $("#padAgent").addEventListener("change", (e) => { PAD.agent = e.target.value; try { localStorage.setItem("pga_pad_agent", PAD.agent); } catch {} });
+  $("#padText").addEventListener("mouseup", padPaint); $("#padText").addEventListener("select", padPaint);
+  $("#padSend").addEventListener("mousedown", (e) => { e.preventDefault(); });
+  $("#padAgent").addEventListener("change", (e) => { PAD.agent = e.target.value; });
   $("#padGrip").addEventListener("pointerdown", (e) => {
     e.preventDefault(); app.classList.add("resizing");
     const mv = (ev) => { PAD.w = Math.round(Math.max(240, Math.min(innerWidth * .5, ev.clientX - app.getBoundingClientRect().left))); padLayout(); };
@@ -80,13 +196,24 @@ function padSave() {
 function padSaveSent() { clearTimeout(PAD.sentT); PAD.sentT = setTimeout(() => api(`/v1/users/${S.uid}/pad`, { method: "PUT", body: { sent: PAD.sent } }).catch(() => {}), 400); }
 function padPaint() {
   const bg = $("#padBg"), t = $("#padText"); if (!bg || !t) return;
-  const { ps, of } = padMatch(), caret = t.selectionStart ?? 0, cur = padCurrent(ps, caret);
+  const { ps, of } = padMatch(), caret = t.selectionStart ?? 0, sel = padSelection(t), cur = padCurrent(ps, caret);
   let h = "", at = 0;
-  ps.forEach((p, i) => { const s = of.get(i); h += esc(PAD.text.slice(at, p.start)); h += `<mark class="${s ? "p-" + padState(s) : ""} ${p === cur ? "cur" : ""}">${esc(p.text)}</mark>`; at = p.end; });
+  ps.forEach((p, i) => {
+    const s = of.get(i), isCur = sel ? (p.end > sel.start && p.start < sel.end) : p === cur;
+    h += esc(PAD.text.slice(at, p.start));
+    h += `<mark class="${s ? "p-" + padState(s) : ""} ${isCur ? "cur" : ""}">${esc(p.text)}</mark>`;
+    at = p.end;
+  });
   bg.innerHTML = h + esc(PAD.text.slice(at)) + "\n "; bg.scrollTop = t.scrollTop;
+  const btn = $("#padSend");
+  if (btn) {
+    btn.textContent = (sel ? L("发送选中内容", "Send selection") : L("交给 agent", "Hand to agent")) + " ▸";
+    btn.title = sel ? L("把选中的内容作为单条输入交给 agent（⌘↵）", "Hand the selected text to an agent as one input (⌘↵)") : L("把光标所在的这个想法交给 agent（⌘↵）", "Hand the idea under the cursor to an agent (⌘↵)");
+  }
   const lab = { done: L("已回答", "answered"), run: L("在做", "working"), err: L("出错", "failed"), stale: L("改过，待重跑", "edited, run again"), gone: L("节点已删", "node removed") };
   $("#padList").innerHTML = ps.length ? ps.map((p, i) => { const s = of.get(i), st = s ? padState(s) : "";
-    return `<div class="padi ${p === cur ? "cur" : ""}" data-padi="${i}"><span class="pdot ${st ? "p-" + st : ""}"></span><span class="pt">${esc(p.text.replace(/\s+/g, " ").slice(0, 60))}</span>${s ? `<em>${esc(s.agent || "")} · ${lab[st] || ""}</em>` : `<button class="sm ghost" data-padgo="${i}">${L("交出", "Hand out")}</button>`}</div>`; }).join("")
+    const preview = padUnwrapPasteFences(p.text).replace(/\s+/g, " ").slice(0, 60);
+    return `<div class="padi ${p === cur ? "cur" : ""}" data-padi="${i}"><span class="pdot ${st ? "p-" + st : ""}"></span><span class="pt">${esc(preview)}</span>${s ? `<em>${esc(s.agent || "")} · ${lab[st] || ""}</em>` : `<button class="sm ghost" data-padgo="${i}">${L("交出", "Hand out")}</button>`}</div>`; }).join("")
     : `<div class="padx">${L("还没有想法。", "No ideas yet.")}</div>`;
 }
 function padCurrent(ps, caret) { return ps.find((p) => caret >= p.start && caret <= p.end) || [...ps].reverse().find((p) => p.end <= caret) || ps[0] || null; }
@@ -94,19 +221,37 @@ function padCurrent(ps, caret) { return ps.find((p) => caret >= p.start && caret
 /* ------------------------------------------------ handing an idea to an agent */
 async function padSend(idx) {
   const t = $("#padText"); PAD.text = t.value;
-  const { ps, of } = padMatch(), p = idx != null ? ps[idx] : padCurrent(ps, t.selectionStart ?? 0);
+  const { ps, of } = padMatch();
+  const sel = idx == null ? padSelection(t) : null;
+  if (sel) {
+    const exact = ps.findIndex((p) => p.text === sel.text);
+    if (exact >= 0) {
+      idx = exact;
+    } else {
+      const payload = padUnwrapPasteFences(sel.text).trim();
+      if (!payload) return;
+      const s = { id: Math.random().toString(36).slice(2, 10), key: null, agent: PAD.agent, text: sel.text, custom: true, at: new Date().toISOString(), st: "run", pending: false };
+      PAD.sent.push(s);
+      padSaveSent(); padPaint();
+      const r = await stAsk(payload);
+      s.key = r.key; s.st = r.key ? "done" : "err"; padSync();
+      return;
+    }
+  }
+  const p = idx != null ? ps[idx] : padCurrent(ps, t.selectionStart ?? 0);
   if (!p) { toast(L("先写一个想法", "Write an idea first")); return; }
   const was = of.get(ps.indexOf(p));
   if (was?.key && !was.pending) { padLocate(was); toast(L("这个想法已经交出去了：这是它的对话", "Already handed out: here is its conversation")); return; }
   const s = was?.key ? was : { id: Math.random().toString(36).slice(2, 10), key: null, agent: PAD.agent };
-  const text = was?.key ? L(`（我改了这个想法，新的版本是：）\n${p.text}`, `(I changed this idea; the new version:)\n${p.text}`) : p.text;
+  const clean = padUnwrapPasteFences(p.text).trim() || p.text;
+  const text = was?.key ? L(`（我改了这个想法，新的版本是：）\n${clean}`, `(I changed this idea; the new version:)\n${clean}`) : clean;
   Object.assign(s, { text: p.text, at: new Date().toISOString(), st: "run", pending: false });
   if (!was) PAD.sent.push(s);
   padSaveSent(); padPaint();
   if (was?.key) {                                 // asked again in its own conversation, its window brought up
     padLocate(s);
     const acc = S.acc?.["*new"] || {};
-    return api(`/v1/users/${S.uid}/agents/ask`, { body: { text, agent: s.agent || "auto", conversation: s.key, access: acc.access || "auto", folder: acc.folder || "", mcp: !!acc.mcp } })
+    return api(`/v1/users/${S.uid}/agents/ask`, { body: { text, agent: s.agent || "auto", auto_recommend: !s.agent || s.agent === "auto", conversation: s.key, access: acc.access || "auto", folder: acc.folder || "", mcp: !!acc.mcp } })
       .then((r) => { s.st = r?.error && !r?.text ? "err" : "done"; }).catch(() => { s.st = "err"; }).finally(padSync);
   }
   const r = await stAsk(text);                    // a window of its own on the stage, the question already sent

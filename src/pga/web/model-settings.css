@@ -331,6 +331,143 @@
   line-height: 1.5;
   color: var(--muted);
 }
+#modelSettings .m-pipe-hint-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#modelSettings .m-pipe-hint-action > span {
+  flex: 1 1 240px;
+}
+#modelSettings .m-login-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+#modelSettings .m-pipe-login {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--acc) 40%, var(--line-2));
+  background: color-mix(in srgb, var(--acc) 7%, var(--raised));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#modelSettings .m-pipe-login.bad {
+  border-color: color-mix(in srgb, var(--acc-2) 45%, var(--line-2));
+  background: color-mix(in srgb, var(--acc-2) 7%, var(--raised));
+}
+#modelSettings .m-login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#modelSettings .m-login-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+#modelSettings .m-login-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--acc);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 22%, transparent);
+  animation: m-login-pulse 1.6s ease-in-out infinite;
+}
+@keyframes m-login-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.86); }
+}
+#modelSettings .m-login-sec {
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted);
+}
+#modelSettings .m-login-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#modelSettings .m-login-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#modelSettings .m-login-ops button,
+#modelSettings .m-login-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+#modelSettings .m-login-link {
+  background: var(--acc);
+  color: #fff;
+  border: 1px solid color-mix(in srgb, var(--acc) 80%, #000);
+}
+#modelSettings .m-login-link:hover {
+  filter: brightness(1.06);
+}
+#modelSettings .m-login-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+#modelSettings .m-login-code-row input {
+  flex: 1 1 260px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+  box-sizing: border-box;
+}
+#modelSettings .m-login-code-row input:focus {
+  border-color: color-mix(in srgb, var(--acc) 65%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 14%, transparent);
+}
+#modelSettings .m-login-code-row button {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#modelSettings .actions button.m-login-action {
+  border-color: color-mix(in srgb, var(--acc) 45%, transparent);
+  color: var(--acc);
+  background: color-mix(in srgb, var(--acc) 10%, transparent);
+}
+#modelSettings .actions button.m-login-action:hover {
+  background: color-mix(in srgb, var(--acc) 17%, transparent);
+}
 #modelSettings .m-pipe-hint code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
@@ -467,3 +604,140 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Fast-tier (快速档位) model routing configuration */
+#modelSettings .m-fast-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#modelSettings .m-fast-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+#modelSettings .m-fast-head strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+#modelSettings .m-fast-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+#modelSettings .m-fast-ops {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+#modelSettings .m-fast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+#modelSettings .m-fast-row {
+  display: grid;
+  grid-template-columns: auto 116px minmax(0, 1fr) 82px auto;
+  gap: 7px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+}
+#modelSettings .m-fast-row.off {
+  opacity: 0.58;
+}
+#modelSettings .m-fast-en {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+#modelSettings .m-fast-row select,
+#modelSettings .m-fast-row input[type="text"] {
+  height: 30px;
+  font-size: 12px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--text);
+  min-width: 0;
+}
+#modelSettings .m-fast-btns {
+  display: inline-flex;
+  gap: 4px;
+}
+#modelSettings .m-fast-btns button {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+}
+#modelSettings .m-fast-empty {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 10px 8px;
+  text-align: center;
+}
+
+/* Desktop conversation index and preferences share the application's theme. */
+#clist:has(.chat-index) { display:flex; flex-direction:column; }
+#clist #stlist.chat-index { position:static; flex:1; min-height:0; grid-template-rows:auto auto minmax(0,1fr) auto; gap:10px; padding:10px; }
+#clist #stlist .stmy { max-height:28vh; }
+#clist #stlist .stlh { cursor:default; }
+#clist .rproj { justify-content:flex-start; }
+#clist .rproj .rpn { flex:1; }
+#clist #stlq { width:100%; color:var(--text); background:var(--panel); }
+.app.settings-page > :is(.rail, .split, #unfold) { display:none !important; }
+#vSettings:not([hidden]) { grid-column:1/-1; display:grid; grid-template-columns:clamp(160px,22vw,260px) minmax(0,1fr); overflow:hidden; }
+.settings-nav { display:flex; flex-direction:column; align-items:stretch; gap:5px; padding:36px 16px; border-right:1px solid var(--line); background:var(--panel); }
+.settings-nav h1 { margin:20px 12px 12px; font-size:22px; }
+.settings-nav button { padding:9px 12px; height:auto; text-align:left; background:transparent; color:var(--muted); border:0; border-radius:8px; }
+.settings-nav button:hover, .settings-nav button[aria-current="page"] { background:var(--raised); color:var(--text); }
+.settings-content { min-width:0; overflow:auto; padding:clamp(20px,4vw,60px); }
+.settings-content > section, #vSettings #modelSettings { box-sizing:border-box; width:min(100%,760px); margin:0 auto; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; max-height:none; overflow:visible; }
+.settings-content h2 { font-size:24px; margin:0 0 24px; }
+:is(#settingsPreferences, #fontPreferences) .shell-pop { position:static; width:100%; max-height:none; padding:0; border:0; box-shadow:none; background:transparent; overflow:visible; }
+#settingsPreferences .palette-grid { grid-template-columns:repeat(auto-fill,minmax(84px,1fr)); }
+@media (max-width:650px) {
+  #vSettings:not([hidden]) { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  .settings-nav { flex-direction:row; align-items:center; flex-wrap:wrap; padding:12px; border:0; border-bottom:1px solid var(--line); }
+  .settings-nav h1 { margin:0 auto 0 0; font-size:18px; }
+}
+.settings-nav [data-standalone-chat] { margin-top:10px; border-top:1px solid var(--line); border-radius:0; }
+.device-settings-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--muted); }
+#deviceSettingsList { margin-top:16px; }
+#deviceSettingsList > div { display:grid; gap:6px; margin-block:6px; }
+#deviceSettingsList button { width:100%; padding:8px 12px; height:auto; text-align:left; }
+
+#vSettings button {
+  border:0 !important;
+  box-shadow:none !important;
+  background:transparent !important;
+  color:var(--text);
+  border-radius:5px;
+}
+#vSettings button:enabled:hover,
+#vSettings button:is(.on,[aria-pressed="true"],[aria-current="page"]) {
+  background:color-mix(in srgb,var(--text) 9%,transparent) !important;
+}
+#vSettings button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#vSettings .settings-nav { gap:2px; }
+#vSettings .settings-nav button { padding:10px 12px; }
+#vSettings .shell-pop .sg { border:0; background:transparent; padding:0; gap:4px; }
+#vSettings .shell-pop .sg button { flex:0 1 auto; height:auto; min-height:32px; padding:4px 12px; }
+#vSettings .settings-option { display:flex; align-items:center; gap:10px; min-height:36px; cursor:pointer; }
+#vSettings .settings-option input { accent-color:var(--accent); }
+#vSettings .settings-option + .sl { margin-top:20px; }
+html[data-wrap-code="on"] .chat .md pre,
+html[data-wrap-code="on"] .chat .md pre code { white-space:pre-wrap; overflow-wrap:anywhere; }
+
+#devicePairing { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; max-width: 36rem; margin-bottom: 18px; }
+#devicePairing :is(label,input,p,#deviceInvitation) { grid-column: 1 / -1; }
+#devicePairing input, #deviceInvitation textarea { width: 100%; box-sizing: border-box; }
+#devicePairing p { margin: 0; color: var(--muted); }

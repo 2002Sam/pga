@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import copy
 import fcntl
 import hashlib
 import ipaddress
@@ -289,7 +288,12 @@ def wait_database(url: str, timeout: float = 120):
 
 
 def write_launcher():
-    search_path = str(PYTHON.parent) + os.pathsep + os.environ.get("PATH", os.defpath)
+    path_parts = [str(PYTHON.parent)]
+    if platform.system() == "Linux":
+        tools = Path.home() / ".local" / "share" / "pga-tools"
+        path_parts.extend((str(tools / "node" / "bin"), str(tools / "npm" / "bin")))
+    path_parts.append(os.environ.get("PATH", os.defpath))
+    search_path = os.pathsep.join(path_parts)
     content = ("#!/bin/sh\nset -eu\n" + f"cd {shlex.quote(str(ROOT))}\n" +
                f"export PATH={shlex.quote(search_path)}\n" +
                f"exec {shlex.quote(str(PYTHON))} {shlex.quote(str(ROOT / 'scripts/run.py'))}\n")
@@ -347,6 +351,14 @@ def install(options):
     check_port(settings["PGA_HOST"], int(settings["PGA_PORT"]))
     append_settings(ROOT / ".env", additions)
     if docker:
+        if __package__:
+            from .postgres_image import load_bundled
+        else:
+            from postgres_image import load_bundled
+        try:
+            load_bundled(ROOT)
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
         print("Starting PostgreSQL…", flush=True)
         # Explicit environment values take precedence over the caller's POSTGRES_* variables.
         run(compose_command() + ["up", "-d", "postgres"], env={**os.environ, **read_settings(STATE / "postgres.env")})
@@ -367,18 +379,9 @@ def install(options):
 
 
 def initialize_agents():
-    if (ROOT / "agents.yaml").exists():
-        return
-    import yaml
-    from pga.agents.pool import DEFAULT, validate
-    # Pool.load replaces the agent/workflow maps, so seed the complete default configuration.
-    config = copy.deepcopy(DEFAULT)
-    commands = {"codex": "codex", "chatgpt": "codex", "claude": "claude", "workbuddy": "codebuddy", "gemini": "gemini"}
-    for name, command in commands.items():
-        installed = shutil.which(command)
-        bundled = config["agents"][name].get("command", "")
-        config["agents"][name]["command"] = installed or (bundled if Path(bundled).is_file() else command)
-    write_atomic(ROOT / "agents.yaml", yaml.safe_dump(validate(config), allow_unicode=True, sort_keys=False))
+    from pga.agents.setup import seed_agents
+
+    seed_agents(ROOT)
 
 
 def main():
@@ -406,6 +409,10 @@ def main():
             raise InstallError("The existing .venv needs Python 3.11+ and pip. Move it aside and rerun with PGA_PYTHON set.")
         print("Installing PGA and Python dependencies…", flush=True)
         run([PYTHON, "-m", "pip", "install", "--disable-pip-version-check", "-e", ROOT])
+        if sys.platform.startswith("linux"):
+            from iroh_wheels import VERSION, local_wheel
+            wheel = local_wheel(ROOT / "deploy" / "iroh-wheels")
+            run([PYTHON, "-m", "pip", "install", "--only-binary=:all:", str(wheel) if wheel else "iroh==" + VERSION])
         run([PYTHON, Path(__file__), *sys.argv[1:], "--prepared"])
 
 

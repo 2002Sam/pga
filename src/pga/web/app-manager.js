@@ -225,23 +225,24 @@ window.pmBeginManagerOpen = function () {
   const request = ++pmOpeningRequest, uid = S.uid;
   return () => S.uid === uid && request === pmOpeningRequest;
 };
-window.mgOpen = async function (name) {
+window.mgOpen = async function (name, {managerOnly = false} = {}) {
   if (!name) return;
-  const host = pmHost(); if (host !== window) return host.mgOpen(name);
+  const host = pmHost(); if (host !== window) return host.mgOpen(name, {managerOnly});
   // Toolbar, category and edge entries all place the manager beside the visible
   // conversation instead of navigating back to its previous location.
-  if (S.view === 'stage' && typeof window.pmPanelStageOpen === 'function') {
+  if (!managerOnly && S.view === 'stage' && typeof window.pmPanelStageOpen === 'function') {
     const source = window.pmPanelStageSource?.(name);
     if (source) return window.pmPanelStageOpen(source.id);
   }
-  const uid = S.uid, key = uid + '\u0000' + name;
+  const uid = S.uid, key = JSON.stringify([uid, name, managerOnly]);
   const previous = pmOpening.get(key);
   if (previous?.current()) return previous.promise;
   const entry = {current:window.pmBeginManagerOpen()};
   const opening = (async () => {
     try {
-      const existing = window.ST?.nodes.find(n => n.type === "win" && n.managerProject === name && n.key?.startsWith("chat:pm-"));
-      const data = existing ? { project: name, manager: existing.key } : await window.pmResolveManager(name);
+      const data = managerOnly
+        ? await api(`/v1/users/${uid}/project-map`, {body:{project:name, manager_only:true, create_category:true}})
+        : await window.pmResolveManager(name);
       if (!entry.current()) return;
       if (S.view !== "stage") show("stage");
       const n = stOpen(data.manager, { managerProject: data.project });
@@ -295,6 +296,12 @@ function pmRenderProjects() {
       : `<span${current}>${label}</span>`;
   }).join('');
 }
+function pmFoldIcon(button, folded) {
+  button.dataset.pmfold = folded ? 'expand' : 'fold';
+  button.title = folded ? L('全部展开','Expand all') : L('全部折叠','Fold all');
+  button.setAttribute('aria-label', button.title);
+  button.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path transform="rotate(90 12 12)" d="${folded ? 'm6 9 6-6 6 6 M6 15l6 6 6-6' : 'm6 3 6 6 6-6 M6 21l6-6 6 6'}"/></svg>`;
+}
 window.pmSync = function () {
   const name = !S.imp && !S.lineView && !S.treeItem && window.pmProjectFor(S.chat), pane = document.querySelector(".cpane");
   if (!name || !pane) { pmRemove(); return null; }
@@ -306,11 +313,10 @@ window.pmSync = function () {
   el.style.setProperty("--pm-c", pmColor(name));
   // Two panes: on the left the manager's document (app-pmdoc.js), on the right the category's knowledge graph and every
   // conversation in it.
-  el.innerHTML = `<nav class="pmviewnav" aria-label="${L('管理员视图','Manager views')}">${[
-    ['doc', L('管理员文档','Manager document'), '<path d="M5 2.5h8l4 4v13H5z M13 2.5v5h4 M8 11h6 M8 14.5h6"/>'],
-    ['graph', L('知识图谱','Knowledge graph'), '<path d="m6.5 10 7-5 M6.5 12l7 4"/><circle cx="4.5" cy="11" r="2.5"/><circle cx="16" cy="4" r="2.5"/><circle cx="16" cy="17" r="2.5"/>'],
-
-  ].map(([view,label,icon]) => `<button type="button" data-pmfull="${view}" title="${label}" aria-label="${label}"><svg width="17" height="17" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></button>`).join('')}<button type="button" data-pm-category-action="tidy">${L('整理','Tidy')}</button><button type="button" data-pm-category-action="merge">${L('整理合并','Merge conversations')}</button></nav><section class="pmdocpane" id="pmdoc" aria-label="${L("管理员文档", "Manager document")}"></section>
+  const graphLabel = L('世界树','World tree');
+  el.innerHTML = `<nav class="pmviewnav" aria-label="${L('管理员视图','Manager views')}">
+    <button type="button" data-view="graph" title="${graphLabel}" aria-label="${graphLabel}"><svg width="17" height="17" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6.5 10 7-5 M6.5 12l7 4"/><circle cx="4.5" cy="11" r="2.5"/><circle cx="16" cy="4" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg></button>
+    <button type="button" data-pm-category-action="merge">${L('整理合并','Merge conversations')}</button></nav><section class="pmdocpane" id="pmdoc" aria-label="${L("管理员文档", "Manager document")}"></section>
     <aside class="pmside"><header class="pmhead"><b>${esc(name)} · ${L("知识图谱", "Knowledge graph")}</b><span class="pmstats" id="pmstats">${L("读取中…", "Loading…")}</span>
     <button data-pmcontext title="${L("资料与记忆", "Context")}">◈</button><button data-pmreload title="${L("刷新关系", "Refresh relationships")}">⟳</button></header>
     <div class="pmdetail"><div class="pmbody pmsplit">${["graph"].map(mode=>`<section class="pmcanvas" data-pmcanvas="${mode}"><div id="pmvp-${mode}" class="pmviewport"><svg id="pmsvg-${mode}" class="pmsvg"></svg><div class="pmtools"><button data-pmz="out">−</button><span id="pmzoom-${mode}">100%</span><button data-pmz="in">+</button><button data-pmfit>${L("适应", "Fit")}</button><button data-pmrelayout>${L("重排", "Re-arrange")}</button></div></div></section>`).join("")}
@@ -332,7 +338,9 @@ window.pmSync = function () {
   }
   const nav = el.querySelector('.pmviewnav');
   if (!fullMode && (pmHost().S?.view === 'stage' || window.webkit?.messageHandlers?.pga)) {
-    nav.insertAdjacentHTML('beforeend', `<button type="button" class="pmfoldaction" data-pmfold="fold">${L('全部折叠','Fold all')}</button><button type="button" class="pmfoldaction" data-pmfold="expand">${L('全部展开','Expand all')} <span aria-hidden="true">▸</span></button>`);
+    nav.insertAdjacentHTML('beforeend', '<button type="button" class="pmfoldaction" data-pmfold></button>');
+    const chats = pmHost().stCategoryChats?.('pj:' + name);
+    pmFoldIcon(nav.lastElementChild, chats?.length ? chats.every(w => w.small || w.mini) : sessionStorage.getItem('pmFold:' + name) === '1');
   }
   pjMountManagerFind(nav, name);
   pmWire(el); pmRefresh(true);
@@ -378,6 +386,7 @@ function pmRemove() {
 }
 window.mgGo = function (key, text) {                  // leave the manager in place and open the selected conversation
   if (!key) return;
+  if (PM.name && typeof window.pdBeside === "function") return window.pdBeside(key, "", text);
   const host = pmHost(); host.document.querySelector("#pmfullscreen")?._close?.();
   if (typeof Q !== 'undefined' && Q.get('pmpanel') && window.parent.S?.view === 'chats' && host === window.parent)
     return window.parent.pjGo(key, '', text || '');
@@ -420,14 +429,7 @@ function pmWire(el) {
     const action = e.target.closest('[data-pm-category-action]');
     if (action) {
       e.preventDefault();
-      const host = pmHost(), project = PM.name;
-      if (action.dataset.pmCategoryAction === 'merge') {
-        host.consFolder(project);
-      } else if (host.S.view !== 'stage' && host.webkit?.messageHandlers?.pga) {
-        host.webkit.messageHandlers.pga.postMessage({kind:'tidyProjectChats', project});
-      } else {
-        host.pmTidyOnStage(project);
-      }
+      pmHost().consFolder(PM.name);
       return;
     }
     const button = e.target.closest('[data-pmfull]');
@@ -442,6 +444,8 @@ function pmWire(el) {
     const fold = t.closest('[data-pmfold]');
     if (fold) {
       const host = pmHost(), folded = fold.dataset.pmfold === 'fold';
+      pmFoldIcon(fold, folded);
+      sessionStorage.setItem('pmFold:' + PM.name, folded ? '1' : '0');
       if (host.S?.view === 'stage') host.stSetProjectChatsFolded(PM.name, folded);
       else window.webkit?.messageHandlers?.pga?.postMessage({kind:'foldProjectChats', folded});
       return;
@@ -464,7 +468,7 @@ function pmWire(el) {
         }
         return;
       }
-      return pmHost().stPmSwitchProject?.(name);
+      return pmHost().stPmSwitchProject?.(name, window.frameElement?._pgaNodeId);
     }
     if (t.closest("[data-pmtoggle]")) {
       const detail = el.querySelector(".pmdetail"), button = el.querySelector("[data-pmtoggle]");
@@ -486,7 +490,7 @@ function pmWire(el) {
     if (assign) {
       const text = (document.querySelector("#pdDraft") || document.querySelector("#chatText"))?.value.trim();
       if (!text) { toast(L("先在输入框写下要分配的任务", "Write the task in the input first")); return; }
-      const host = pmHost(), n = host.stOpen(assign.dataset.pmassign);
+      const host = pmHost(), n = host.stBringBeside(assign.dataset.pmassign, pmSourceKey());
       let tries=0;
       const deliver = () => {
         const w=n.el?.querySelector("iframe")?.contentWindow, input=w?.document.querySelector("#chatText");
@@ -551,7 +555,7 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-pjmgr]");
   if (b) { e.preventDefault(); e.stopImmediatePropagation(); window.stMapHideTip?.(); pmHost().mgOpen(b.dataset.pjmgr, b); return; }
   const a = e.target.closest('a[href^="#pga-open="]');
-  if (a) { e.preventDefault(); e.stopImmediatePropagation(); const key = decodeURIComponent(a.getAttribute("href").slice(10)); const h = pmHost(); h.mgGo ? h.mgGo(key) : pjGo(key, "", ""); }
+  if (a) { e.preventDefault(); e.stopImmediatePropagation(); const key = decodeURIComponent(a.getAttribute("href").slice(10)); mgGo(key); }
 }, true);
 window.addEventListener("pagehide", () => { clearInterval(PM.timer); PM.resize?.disconnect(); });
 

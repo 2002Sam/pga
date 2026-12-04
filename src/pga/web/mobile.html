@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <link rel="manifest" href="/mobile/mobile.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/mobile/mobile.css">
+  <title>PGA 移动端</title>
+</head>
+<body>
+  <header><strong>PGA</strong><span id="status" role="status">正在连接…</span><button id="refresh">刷新</button></header>
+  <main>
+    <section>
+      <a id="workspace" href="/">打开完整工作区</a>
+      <details><summary>切换节点或用户</summary>
+        <form id="settings">
+          <label>节点 HTTPS 地址<input id="base" type="url" required></label>
+          <label>用户 UUID（留空使用节点所有者）<input id="uid" autocomplete="off"></label>
+          <button>连接</button>
+        </form>
+      </details>
+    </section>
+    <section><h1>最近对话</h1><div id="chats"></div></section>
+    <section>
+      <h2>常驻笔记</h2>
+      <textarea id="draft" aria-label="常驻笔记" disabled></textarea>
+      <p id="draft-state" role="status"></p>
+      <details id="conflict" hidden><summary>服务器版本已变更</summary><pre id="remote"></pre>
+        <button id="accept">使用服务器版本</button>
+        <button id="keep">用本机文本更新</button>
+      </details>
+    </section>
+  </main>
+  <script src="/mobile/mobile.js" defer></script>
+</body>
+</html>

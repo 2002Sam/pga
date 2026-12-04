@@ -5,7 +5,7 @@
 const APF_TRAITS = [["quality", L("质量", "Quality")], ["speed", L("速度", "Speed")], ["cost", L("成本", "Cost")]];
 const APF_CAPS = { review: L("审阅", "Review"), research: L("调研", "Research"), write: L("写作", "Writing"), plan: L("规划", "Planning"), general: L("通用", "General") };
 const apfHue = (n) => { let h = 7; for (const c of String(n)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
-const apfKind = (p) => ({ claude_local: "Claude Code", codex_local: "Codex", hermes_local: "Hermes", gemini_local: "Gemini CLI", llm: L("PGA 直接调用的模型", "A model PGA calls itself"),
+const apfKind = (p) => ({ claude_local: "Claude Code", codex_local: "Codex", hermes_local: "Hermes", gemini_local: "Gemini CLI", antigravity_local: "Antigravity CLI", dsh_acp: "DeepSeek Harness", llm: L("PGA 直接调用的模型", "A model PGA calls itself"),
   codebuddy_local: "WorkBuddy", opencode_local: "OpenCode", http: "HTTP", process: L("本机程序", "A local program") })[p.type] || p.adapter || p.type || "";
 const APF_COLORS = ["#5E8B7E", "#2f6fe4", "#7c5cff", "#e0557a", "#ea7a2f", "#d6a75c", "#2F3E46", "#8a8a93"];
 

@@ -8,8 +8,8 @@
   let LANG = "zh";
   const L = (zh, en) => (LANG === "en" ? en : zh);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  /* a small button after a piece of text: the page's click handler sends it to /v1/users/{uid}/i18n and swaps it in */
-  const trbtn = (text) => (String(text || "").trim().length < 2 ? "" : `<button type="button" class="trbtn" data-trsrc="${esc(text)}" title="${L("翻译", "Translate")}">译</button>`);
+  /* raw source text kept on each message body for whole-page EN→ZH translation and preview lookup */
+  const trsrc = (text) => (String(text || "").trim().length < 2 ? "" : ` data-trsrc="${esc(text)}"`);
   const C = { ink: "var(--t1)", soft: "rgba(var(--ti),.55)", faint: "rgba(var(--ti),.22)", accent: "#d6a75c", blue: "#8fb4ff", green: "#7fcf9f", bg: "var(--tbg)" };
 
   function visible(T, showHidden) {
@@ -204,6 +204,22 @@ const THEME = `
   const HUES = [212, 168, 34, 276, 340, 96, 192, 248, 14, 130];
   const hue = (name) => HUES[hash(name) % HUES.length];
   const when = (iso) => new Date(iso).toLocaleString(LANG === "en" ? "en-GB" : "zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  function chatTime(iso, now = Date.now()) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d) || d.getFullYear() <= 1971) return "";
+    const ref = new Date(now);
+    const today = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+    const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const diffDays = Math.round((today - day) / 86400000);
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (diffDays >= 0 && diffDays < 7) {
+      const wk = LANG === "en" ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] : ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+      return `${wk[d.getDay()]} ${hm}`;
+    }
+    if (LANG === "en") return d.toLocaleString("en-GB", { month: "short", day: "numeric", ...(d.getFullYear() !== ref.getFullYear() ? { year: "numeric" } : {}), hour: "2-digit", minute: "2-digit" });
+    return `${d.getFullYear() !== ref.getFullYear() ? `${d.getFullYear()}年` : ""}${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  }
   const KIND = { question: ["提问", "Question"], answer: ["回答", "Answer"], insight: ["发现", "Finding"], reflect: ["回顾", "Review"], correction: ["指正", "Guidance"],
                  checkpoint: ["检查点", "Checkpoint"], evolve: ["进化", "Evolution"], summary: ["总结", "Summary"], plan: ["计划", "Plan"], alternative: ["影子路线", "Shadow path"] };
   const kindName = (k) => (KIND[k] ? L(...KIND[k]) : k);
@@ -226,19 +242,19 @@ const THEME = `
     let out = "", last = null, lastQ = null;
     for (const x of notes || []) {
       const d = x.data || {}, at = x.at ? new Date(x.at) : null, ok = at && !isNaN(at) && at.getFullYear() > 1971;   // no time known: no label (never 1 Jan 1970)
-      if (ok && (!last || at - last > 25 * 60 * 1000)) out += `<div class="ctime">${esc(when(x.at))}</div>`;
+      if (opts.showTime !== false && ok && (!last || at - last > 25 * 60 * 1000)) out += `<div class="ctime">${esc(chatTime(x.at))}</div>`;
       if (ok) last = at;
       const me = x.agent === "you" || x.kind === "correction";
       if (x.kind === "conversation") {
-        const nm = x.agent || d.vendor || "AI", h = hue(nm), [title, ...rest] = String(x.text || "").split("\n");
+        const nm = x.agent || d.vendor || "AI", [title, ...rest] = String(x.text || "").split("\n");
         const turns = convTurns(rest.join("\n"));
         out += `<div class="cconv"><span>${L("导入的对话", "Imported conversation")} · <b>${esc(nm)}</b>${d.messages ? L(` · ${d.messages} 条消息`, ` · ${d.messages} messages`) : ""}${d.project ? ` · ${esc(d.project)}` : ""}</span><div class="cct" data-i18n="1">${esc(tidy(title.replace(/^\[[^\]]*\]\s*/, "")))}</div></div>`;
-        if (!turns.length && rest.join("").trim()) { const full = rest.join("\n").trim(); out += `<div class="cmsg left conv"><div class="cav" style="--h:${h}">${esc(nm.slice(0, 1).toUpperCase())}</div><div class="cbody"><div class="cb"><div class="ct md" data-i18n="1">${md(full)}</div>${trbtn(full)}</div></div></div>`; }
+        if (!turns.length && rest.join("").trim()) { const full = rest.join("\n").trim(); out += `<div class="cmsg left conv"><div class="cbody"><div class="cb"><div class="ct md" data-i18n="1"${trsrc(full)}>${md(full)}</div></div></div></div>`; }
         for (const t of turns) {
           if (t.gap) { out += `<div class="ctime">${esc(t.gap)}</div>`; continue; }
           const you = t.who === "user";
-          out += `<div class="cmsg ${you ? "right me" : "left"} conv" role="group" aria-label="${you ? L("你的提问", "Your question") : esc(nm)}">${you ? (window.pgaUserAvatarButton?.() || "") : `<div class="cav" style="--h:${h}">${esc(nm.slice(0, 1).toUpperCase())}</div>`}<div class="cbody">
-            <div class="cb"><div class="ct md" data-i18n="1">${md(t.text)}</div>${trbtn(t.text)}</div></div></div>`;
+          out += `<div class="cmsg ${you ? "right me" : "left"} conv" role="group" aria-label="${you ? L("你的提问", "Your question") : esc(nm)}"><div class="cbody">
+            <div class="cb"><div class="ct md" data-i18n="1"${trsrc(t.text)}>${md(t.text)}</div></div></div></div>`;
         }
         continue;
       }
@@ -247,7 +263,7 @@ const THEME = `
         const label = alt ? `${L("影子路线", "Shadow path")} ${d.alt || ""} · ${{ shadow: L("待重新考虑", "kept for later"), promoted: L("已被提上来", "promoted"), dropped: L("已放下", "dropped") }[x.status] || ""}`
           : insp ? L("灵感", "Idea") : d.promoted ? L("重新考虑", "Reconsidered") : kindName(x.kind);
         out += `<div class="cnote ${insp ? "insp" : alt ? "alt" : x.kind}"><span class="ci">${esc(label)}${x.agent ? ` · ${esc(name(x))}` : ""}</span>
-          <div class="ct md" data-i18n="1">${md(x.text)}</div>${trbtn(x.text)}${alt && d.assumption ? `<div class="asm"><span>${L("前提", "Assumption")}</span><span data-i18n="1">${esc(d.assumption)}</span></div>` : ""}${alt && d.why ? `<div class="asm"><span>${L("回顾", "Review")}</span><span data-i18n="1">${esc(d.why)}</span></div>` : ""}</div>`;
+          <div class="ct md" data-i18n="1"${trsrc(x.text)}>${md(x.text)}</div>${alt && d.assumption ? `<div class="asm"><span>${L("前提", "Assumption")}</span><span data-i18n="1">${esc(d.assumption)}</span></div>` : ""}${alt && d.why ? `<div class="asm"><span>${L("回顾", "Review")}</span><span data-i18n="1">${esc(d.why)}</span></div>` : ""}</div>`;
         continue;
       }
       // who hands out the task (asks) sits on the right; who takes it on (answers) on the left
@@ -269,9 +285,9 @@ const THEME = `
         + (profile ? `<span${profile}>${esc(identity)}${x.role ? " · " + esc(roleName(x.role)) : ""}</span>` : "")
         + (tag ? `<span class="ck">${esc(tag)}</span>` : "");
       out += `<div class="cmsg ${right ? "right" : "left"} ${me ? "me" : ""} ${x.kind}" role="group" aria-label="${esc(nm + " · " + kindName(x.kind))}">
-        ${me ? (window.pgaUserAvatarButton?.() || "") : `<div class="cav" style="--h:${h}" title="${esc(nm)}"${profile}>${esc(nm.slice(0, 1).toUpperCase())}</div>`}
-        <div class="cbody">${byline ? `<div class="cwho">${byline}</div>` : ""}
-          <div class="cb">${quote}<div class="ct md" data-i18n="1">${md(x.text)}</div>${trbtn(x.text)}
+        ${me || x.kind === "answer" ? "" : `<div class="cav" style="--h:${h}" title="${esc(nm)}"${profile}>${esc(nm.slice(0, 1).toUpperCase())}</div>`}
+        <div class="cbody">${byline && x.kind !== "answer" ? `<div class="cwho">${byline}</div>` : ""}
+          <div class="cb">${quote}<div class="ct md" data-i18n="1"${trsrc(x.text)}>${md(x.text)}</div>
             ${subs.length ? `<div class="csub">${subs.join(" · ")}</div>` : ""}${samples(d)}</div></div></div>`;
     }
     return `<div class="chat">${out || `<div class="ctime">${L("还没有对话", "No dialogue yet")}</div>`}</div>`;
@@ -323,10 +339,6 @@ const THEME = `
 .chat .ct.md pre { background: rgba(0,0,0,.35); padding: 10px; overflow: auto; border-radius: 8px; }
 .chat .cq { font-size: 12px; color: var(--t2); border-left: 2px solid rgba(var(--tf),.14); padding-left: 9px; margin-bottom: 8px; }
 .chat .csub { margin-top: 8px; font-size: 11.5px; color: var(--t3); line-height: 1.6; }
-.trbtn { display: inline-flex; align-items: center; margin-top: 6px; height: 20px; padding: 0 7px; border: 1px solid rgba(var(--tf),.1); border-radius: 6px;
-  background: rgba(var(--tf),.04); font-size: 11px; color: var(--t3); cursor: pointer; }
-.trbtn:hover { color: var(--t1); background: rgba(var(--tf),.09); } .trbtn.on { color: #d6a75c; border-color: rgba(214,167,92,.35); }
-.trbtn:disabled { opacity: .5; cursor: default; }
 .chat .cnote { align-self: center; max-width: 82%; font-size: 12.5px; line-height: 1.65; color: var(--t2); background: rgba(var(--tf),.025);
   border: 1px solid rgba(var(--tf),.07); border-radius: 10px; padding: 9px 14px; }
 .chat .cnote .ci { display: block; font-size: 10.5px; color: var(--t3); margin-bottom: 3px; letter-spacing: .03em; text-transform: uppercase; }
@@ -403,5 +415,5 @@ const THEME = `
 .bt-tool { font-size: 11.5px; min-width: 52px; }`);
 
   function setLang(l) { LANG = l === "en" ? "en" : "zh"; }
-  window.PGATree = { tidy, convTurns, behaviorTree, layout, draw, esc, ROW, chat, summary, hue, setLang, L: (zh, en) => L(zh, en), cast, roleName, kindName };
+  window.PGATree = { tidy, convTurns, behaviorTree, layout, draw, esc, ROW, chat, chatTime, summary, hue, setLang, L: (zh, en) => L(zh, en), cast, roleName, kindName };
 })();

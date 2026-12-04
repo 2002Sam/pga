@@ -3,9 +3,9 @@
 Two stages, the split most open multi-agent orchestrators make (Magentic-One's task ledger vs. its orchestrator,
 CrewAI's hierarchical manager vs. its workers, a LangGraph supervisor vs. the nodes it routes to):
 
-- **plan** — DeepSeek's fast model reads the paragraph and returns at most four tasks: a title, the full words, the kind
+- **plan** — a connected semantic model reads the paragraph and returns at most four tasks: a title, the full words, the kind
   of work (code / serious / office / quick, the categories of agents.yaml → routing), which existing conversation's
-  context it needs (if any), and a group: tasks that share one context and must happen in order. Budget ~2 s; on a
+  context it needs (if any), and a group: tasks that share one context and must happen in order. Budget up to 20 s; on a
   timeout or a bad answer the whole paragraph becomes one task, its kind classified by rules.
 - **schedule** — the Kubernetes scheduler's filter → score → bind, on PGA's own data:
     filter  usable agents for the task's kind (enabled, connected, quota above min_remaining); outside 日常对话 only
@@ -25,17 +25,20 @@ import asyncio
 import json
 import os
 import re
+import socket
 import time
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-POLICY = Path(__file__).with_name('manager_policy.txt').read_text(encoding='utf-8')
-BUDGET = 1.65             # the model's share of the 3 s: ranking runs alongside, the page needs the rest
+POLICY_PATH = Path(__file__).with_name('manager_policy.txt')
+PLANNER_EFFORT = 'low'
+BUDGET = 1.65             # Allow semantic planning to finish; ranking runs alongside.
 # These reads may outlive a request. asyncio.run() joins its default executor on exit.
 _rank_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='manager-rank')
 KINDS = ('code', 'serious', 'office', 'quick')
+AUTO_EFFORTS = ('low', 'medium', 'high')
 HARD = {k: i for i, k in enumerate(KINDS)}   # the most demanding kind of a job's steps decides who can do it
 W_LOAD, W_SPREAD, W_AFFINITY = 2.0, 0.5, 1.0
 FREE_CATEGORIES = {'日常对话', ''}          # the one category whose tasks may go to plain chat models
@@ -59,13 +62,102 @@ def execution_slot(user_id, key):
     return previous, release
 
 
+_process_tag = uuid.uuid4().hex
+
+
+def dispatch_owner():
+    return f"{socket.gethostname()}:{os.getpid()}:{_process_tag}"
+
+
+def finish_dispatch_task(session, note_id, task_id):
+    """Remove only this worker's marker under the shared dispatch note's row lock."""
+    from pga.db.models import AgentRun
+    note = session.get(AgentRun, note_id, with_for_update=True, populate_existing=True)
+    if note is None:
+        return
+    data = dict(note.data)
+    pending = data.get("manager_pending") or []
+    if task_id not in pending:
+        return
+    remaining = [item for item in pending if item != task_id]
+    if remaining:
+        data["manager_pending"] = remaining
+    else:
+        data.pop("manager_pending")
+        data.pop("manager_owner", None)
+    note.data = data
+
+
+def recover_manager_tasks(session):
+    """Settle dispatched work whose API process died before it could commit a result."""
+    from sqlalchemy import select
+    from pga.db.models import AgentRun
+    from pga.db.types import utcnow
+    from pga.snapshot import _alive
+
+    owner = dispatch_owner()
+    local_pid = owner.rsplit(":", 1)[0]
+    notes = session.scalars(select(AgentRun).where(
+        AgentRun.step == "note", AgentRun.data["manager_owner"].as_string().is_not(None)
+    ).with_for_update(skip_locked=True))
+    for note in notes:
+        data = dict(note.data)
+        previous = data["manager_owner"]
+        if previous == owner or (previous.rsplit(":", 1)[0] != local_pid and _alive(previous)):
+            continue
+        pending = set(data.pop("manager_pending"))
+        data.pop("manager_owner")
+        # The router may have committed the answer immediately before the process exited.
+        written = session.scalars(select(AgentRun.data["manager_task_id"].as_string()).where(
+            AgentRun.user_id == note.user_id, AgentRun.workflow == "ask", AgentRun.step == "workflow",
+            AgentRun.data["manager_task_id"].as_string().in_(pending)))
+        pending.difference_update(written)
+        for task in data["dispatch"]["tasks"]:
+            if task["task_id"] in pending:
+                session.add(AgentRun(user_id=note.user_id, workflow="ask", pattern="single", step="workflow",
+                    agent=task["agent"], adapter="manager", status="INTERRUPTED", prompt=task["text"],
+                    output="", error="PGA 服务重启，任务在写回结果前中断。请核对进度后再决定是否重试。",
+                    data={"conversation":task["worker"], "agent":task["agent"], "manager_task_id":task["task_id"],
+                          "requested_effort":task.get("effort") or ""},
+                    started_at=note.started_at, finished_at=utcnow()))
+        note.data = data
+
+
+def _ui_change_requested(text: str) -> bool:
+    """An explicit UI directive remains an action when preceded by a question."""
+    if re.search(r'(?:不要|暂不|先不)(?:修改|改动|实现|动手)|只(?:解释|讨论|分析)', text):
+        return False
+    directives = '。'.join(part for part in re.split(r'[。！？?\n]', text)
+                          if not re.match(r'\s*(?:现在)?(?:为啥|为什么|为何|怎么|如何)', part))
+    return bool(re.search(r'网页|页面|界面|窗口|管理员|对话|链接|按钮|菜单|工具栏|标签栏|滚动条|右键|左键|双击', text)
+                and re.search(r'默认(?:弃用|禁用|关闭)|全部(?:采用|改为|改成)|统一(?:采用|改为|改成)|'
+                              r'(?:尝试|帮我|给我|请|直接|动手)(?:做|改|实现|修复)(?:一下|起来|出来)|'
+                              r'(?:帮我|给我|请)(?:把|将).{0,40}(?:改为|改成)|'
+                              r'(?:右键|左键|双击)[^。！？?\n]{0,30}(?:只负责|只允许|只用于|不要显示)', directives))
+
+
 def destination(text, kind=''):
     """Offline fallback: requests to change/create something go to execution."""
+    if _ui_change_requested(text):
+        return 'execute'
+    # The subject (code/documents) is not the user's intent to perform an action.
+    if re.search(r'只(?:想|需要|要)?(?:解释|讨论|分析|问)|(?:不要|不用|暂不|先不)(?:实际|直接)?(?:修改|改动|执行|实现|写代码)', text):
+        return 'qa'
+    if re.search(r'(?:帮我|给我|请|直接|现在|尝试|能不能|可不可以)(?!解释|说明|分析|讨论|问|介绍)(?:把|将)?[^。！？?\n]{0,35}(?:修一下|改一下|修改|修复|实现|部署|安装|生成|创建)', text):
+        return 'execute'
+    if re.search(r'怎么|如何|为什么|为何|是什么|什么区别|建议|思路|能否|是否|能不能|可不可以|有没有', text) and not re.search(r'然后|并且|并(?:实现|修复|修改)', text):
+        return 'qa'
     question = re.match(r'\s*(?:请)?(?:解释|说明|为什么|如何|怎么|what\b|why\b|how\b)', text, re.I)
     if question and not re.search(r'并(?:实现|修复|修改|生成)|然后(?:实现|修复|修改|生成)', text):
         return 'qa'
     action = re.search(r'实现|修复|修改|改成|开发|部署|生成|制作|创建|删除|安装|重启|写入|导出|implement|fix|deploy|create|install', text, re.I)
-    return 'execute' if action or kind in ('code', 'office') else 'qa'
+    if not action and re.search(r'优化|改进|\b(?:optimize|improve)\b', text, re.I):
+        if re.search(r'怎么|如何|为何|为什么|有哪些|有什么|是什么|建议|思路|是否需要|暂不|先不|不要', text):
+            return 'qa'
+        if re.search(r'^\s*(?:优化|改进)|(?:帮我|给我|请|继续|再)(?:再)?(?:优化|改进)|(?:优化|改进)一下|'
+                     r'\b(?:please\s+)?(?:optimize|improve)\b', text, re.I):
+            return 'execute'
+    return 'execute' if action or re.search(r'修一下|改一下|整理成(?:文档|表格)|写.{0,10}(?:代码|脚本|文档|文件|测试)|运行|执行|重构|添加|新增', text) else 'qa'
 
 
 def _kind(text: str) -> str:
@@ -73,11 +165,26 @@ def _kind(text: str) -> str:
     return classify(text)[0]
 
 
+def task_destination(task):
+    if task.get('_semantic') and task.get('destination') in ('qa', 'execute'):
+        return task['destination']
+    text = task['text']
+    inferred = destination(text, task.get('kind', ''))
+    # Correct obvious intent errors, retaining semantic planning for implicit requests.
+    if _ui_change_requested(text) or re.search(r'怎么|如何|为什么|有哪些|是什么|区别|解释|建议|思路|只(?:想|要)?问|不要修改|先不|只分析|只讨论|暂不|修一下|改一下|帮我|给我|请|直接|实现|修复', text):
+        return inferred
+    return task.get('destination') or inferred
+
+
 def needs_code(task: dict) -> bool:
     """Use the planner's per-step decision, or infer it when planning was offline."""
+    if task.get('_semantic') and isinstance(task.get('needs_code'), bool):
+        return task['needs_code']
     text = task.get('text', '')
     if re.search(r'不(?:用|需要|必|要)(?:写|改|修改|编写|提供)(?:任何)?代码|without (?:writing )?code', text, re.I):
         return False
+    if _ui_change_requested(text):
+        return True
     # UI change requests often describe a gesture and its desired behavior without naming code.
     if (not re.search(r'为什么|为何|怎么|如何|请解释|是什么意思|[?？]', text)
             and re.search(r'右键|左键|双击|按钮|菜单|工具栏|标签栏|滚动条', text)
@@ -91,6 +198,9 @@ def needs_code(task: dict) -> bool:
         return True
     if target == 'qa' and destination(text, 'code') == 'qa':
         return False
+    if target == 'execute' and re.search(r'优化|改进|\b(?:optimize|improve)\b', text, re.I) and re.search(
+            r'代码|脚本|函数|接口|组件|程序|页面|智能体|管理员.{0,10}派发|(?<![a-z])agents?(?![a-z])|\b(?:code|script|function|component)\b', text, re.I):
+        return True
     if re.search(r'(?:写|编写|补全|修改|重构|实现|修复|开发|添加|新增).{0,12}(?:代码|脚本|函数|接口|功能|组件|单元测试|单测|程序|页面)|'
                  r'\b(?:write|implement|refactor|fix)\b.{0,30}\b(?:code|script|function|feature|test|bug)\b', text, re.I):
         return True
@@ -108,32 +218,53 @@ def fallback(text: str) -> list[dict]:
 def segments(text: str) -> list[str]:
     """The request in numbered pieces — lines, then sentences — so the model answers with numbers, not rewritten text
     (its output is what takes the time)."""
-    out = []
-    for line in re.split(r'\n+', text or ''):
-        out += [p.strip() for p in re.findall(r'[^。！？；!?;]+[。！？；!?;]*', line) if p.strip()]
-    return out[:40] or [text]
+    pieces = []
+    fence = ''
+    for line in text.splitlines(keepends=True):
+        marker = re.match(r' {0,3}(`{3,}|~{3,})(.*)', line)
+        if fence:
+            pieces[-1] += line
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ''
+        elif marker:
+            fence = marker[1]
+            pieces.append(line)
+        elif not line.strip() and pieces:
+            pieces[-1] += line
+        else:
+            pieces.extend(re.split(r'(?<=[。！？；!?;])(?=[^。！？；!?;\r\n])', line))
+    if len(pieces) > 40:
+        pieces[39:] = [''.join(pieces[39:])]
+    return pieces or [text]
 
 
-async def _deepseek(text, context, candidates=()):
+async def _request_plan(text, context, candidates=()):
     import httpx
     from pga.llm import catalog
-    cfg = catalog.load().get('providers', {}).get('deepseek', {})
-    key = catalog.get_key(cfg.get('key_env') or 'DEEPSEEK_API_KEY')
-    if not key:
-        raise ValueError('DeepSeek key unavailable')
+    settings = catalog.load()
+    cfg = settings.get('providers', {}).get('openai', {})
+    key = catalog.get_key(cfg.get('key_env') or 'OPENAI_API_KEY')
+    tiers = dict(cfg.get('tiers') or {})
+    active = settings.get('model') or {}
+    if active.get('provider') == 'openai':
+        tiers.update(active.get('tiers') or {})
+    model = tiers.get(1) or tiers.get(2) or next(iter(tiers.values()), None)
+    if not model and active.get('provider') == 'openai':
+        model = active.get('default')
+    if not key or not model:
+        raise ValueError('No connected semantic planner available')
     ask = {'request': [f'[{i + 1}] {p}' for i, p in enumerate(segments(text))], 'context': context[:2000],
            'conversations': [f"{c['key']} | {c['title']} | {str(c.get('detail') or '')[:220]} | {c.get('at', '')}" for c in candidates]}
     async with httpx.AsyncClient(timeout=BUDGET) as client:
-        response = await client.post((cfg.get('base_url') or 'https://api.deepseek.com').rstrip('/') + '/chat/completions',
-            headers={'Authorization': 'Bearer ' + key}, json={'model': 'deepseek-chat', 'max_tokens': 400, 'temperature': 0,
-            'messages': [{'role': 'system', 'content': POLICY}, {'role': 'user', 'content': json.dumps(ask, ensure_ascii=False)}]})
+        response = await client.post((cfg.get('base_url') or 'https://api.openai.com/v1').rstrip('/') + '/chat/completions',
+            headers={'Authorization': 'Bearer ' + key}, json={'model': model, 'reasoning_effort': PLANNER_EFFORT, 'max_completion_tokens': 4096,
+            'messages': [{'role': 'system', 'content': POLICY_PATH.read_text(encoding='utf-8')}, {'role': 'user', 'content': json.dumps(ask, ensure_ascii=False)}]})
         response.raise_for_status()
-        return response.json()['choices'][0]['message']['content']
+        return response.json()['choices'][0]['message']['content'], model
 
 
 def _clean(data, keys: set[str], text: str = '') -> list[dict]:
-    """The model's tasks, each made of the request's own pieces (`parts`, numbered from 1) plus an optional short
-    `note`; pieces no task took go to the first, so nothing you wrote is dropped."""
+    """Only dispatch plans that assign each source piece exactly once."""
     tasks = data.get('tasks') if isinstance(data, dict) else None
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 4:
         raise ValueError('invalid task list')
@@ -143,22 +274,44 @@ def _clean(data, keys: set[str], text: str = '') -> list[dict]:
             raise ValueError('invalid task')
         if str(t.get('agent') or '') == 'manager' or str(t.get('context') or '') == 'manager':
             raise ValueError('the manager does not take tasks itself')
-        parts = [int(x) for x in (t.get('parts') or []) if str(x).isdigit() and 1 <= int(x) <= len(seg)]
-        body = ''.join(seg[i - 1] for i in sorted(set(parts))) if parts else str(t.get('text') or '').strip()
-        if not body:
-            raise ValueError('invalid task')
-        used.update(parts)
+        parts = t.get('parts')
+        if not isinstance(parts, list) or not parts:
+            raise ValueError('missing task parts')
+        indexes = []
+        for part in parts:
+            if not str(part).isascii() or not str(part).isdigit():
+                raise ValueError('invalid source part')
+            index = int(part)
+            if not 1 <= index <= len(seg) or index in used:
+                raise ValueError('invalid or overlapping source parts')
+            used.add(index)
+            indexes.append(index)
+        indexes.sort()
+        body = ''.join(('\n' if pos and i > indexes[pos - 1] + 1 else '') + seg[i - 1]
+                       for pos, i in enumerate(indexes)).rstrip('\r\n')
         note = str(t.get('note') or '').strip()[:120]
         kind, ctx = str(t.get('kind') or ''), str(t.get('context') or '')
-        out.append({'title': str(t.get('title') or body)[:40], 'text': (body + ('\n要求：' + note if note else ''))[:8000],
+        out.append({'_semantic': True, 'title': str(t.get('title') or body)[:40], 'text': body + ('\n要求：' + note if note else ''),
+                    **({'effort': t['effort']} if t.get('effort') in AUTO_EFFORTS else {}),
                     **({'needs_code': t['needs_code']} if isinstance(t.get('needs_code'), bool) else {}),
                     'kind': kind if kind in KINDS else _kind(body),
                     'destination': t.get('destination') if t.get('destination') in ('qa', 'execute') else destination(body, kind),
                     'context': ctx if ctx in keys else '', 'group': str(t.get('group') or '')[:16]})
-    rest = ''.join(p for i, p in enumerate(seg, 1) if i not in used)
-    if rest and any(t.get('parts') for t in tasks):
-        out[0]['text'] += '\n\n（原需求中的其余内容，一并处理：）' + rest
+    if len(used) != len(seg):
+        raise ValueError('incomplete source coverage')
     return out
+
+
+def step_effort(task: dict) -> str:
+    """A local estimate for an offline or older planner."""
+    if task.get('effort') in AUTO_EFFORTS:
+        return task['effort']
+    text = task['text']
+    if re.search(r'根因|死锁|竞态|跨系统|架构设计|严格证明|root cause|deadlock|race condition', text, re.I):
+        return 'high'
+    if re.search(r'错别字|错字|改名|按钮文案|提取日期|按字母排序|typos?|(extract|提取).{0,10}(dates?|邮箱)', text, re.I):
+        return 'low'
+    return 'low' if (task.get('kind') or _kind(text)) == 'quick' else 'medium'
 
 
 def jobs_of(tasks: list[dict]) -> list[dict]:
@@ -175,10 +328,11 @@ def jobs_of(tasks: list[dict]) -> list[dict]:
             by[g] = job
     for j in jobs:
         st = j.pop('steps')
-        j['needs_code'] = any(needs_code(s) for s in st)
+        j['effort'] = max((step_effort(s) for s in st), key=AUTO_EFFORTS.index)
+        j['needs_code'] = any(needs_code(s) and task_destination(s) == 'execute' for s in st)
         j['kind'] = 'code' if j['needs_code'] else min((s['kind'] for s in st), key=lambda k: HARD.get(k, 9))
         j['context'] = next((s['context'] for s in st if s.get('context')), '')
-        j['destination'] = 'execute' if any(s.get('destination', destination(s['text'], s['kind'])) == 'execute' for s in st) else 'qa'
+        j['destination'] = 'execute' if any(task_destination(s) == 'execute' for s in st) else 'qa'
         j['steps'] = len(st)
         if len(st) == 1:
             j['title'], j['text'] = st[0]['title'], st[0]['text']
@@ -199,9 +353,10 @@ def schedule(jobs: list[dict], ranks: dict, *, tools_only: bool, load: dict, aff
         j = jobs[i]
         rows = [r for r in ranks.get(j['kind']) or [] if r.get('usable')]
         tooled = [r for r in rows if r.get('tools')]
-        relaxed = tools_only and not tooled
+        local_code = j.get('destination') != 'qa' and needs_code(j)
+        relaxed = tools_only and not local_code and not tooled
         scored = []
-        for r in (tooled if tools_only and tooled else rows):
+        for r in (tooled if local_code or tools_only and tooled else rows):
             name = r['agent']
             running, slots = load.get(name, (0, 1))
             given = planned.get(name, 0)
@@ -209,12 +364,14 @@ def schedule(jobs: list[dict], ranks: dict, *, tools_only: bool, load: dict, aff
             s = r['score'] - W_LOAD * (running + given) / max(1, slots) - W_SPREAD * given + sticky
             scored.append((s, r, running, slots, sticky))
         if not scored:
-            j.update(agent=None, tools=False, fallback=[], why='Codex 当前不可用，请检查连接和额度后重试')
+            reason = next((r['why_not'] for r in ranks.get(j['kind'], [])
+                           if r['agent'] == 'codex' and r.get('why_not')), '')
+            j.update(agent=None, tools=False, fallback=[], why=f'Codex 当前不可用：{reason}' if reason
+                     else 'Codex 当前不可用，请检查连接和额度后重试')
             continue
         scored.sort(key=lambda x: -x[0])
         by_name = {item[1]['agent']: item for item in scored}
-        coding = needs_code(j)
-        order = manager_order(list(by_name), coding)
+        order = manager_order(list(by_name))
         s, r, running, slots, sticky = by_name[order[0]]
         j['fallback'] = order[1:4]   # if it fails: the next by the same score, in order
         planned[r['agent']] = planned.get(r['agent'], 0) + 1
@@ -275,6 +432,67 @@ def workspace(rt, user, project: str) -> dict:
     if len(ps) != 1:
         return {}
     return {'folder': ps[0].path, 'access': 'full', 'mcp': False}
+
+
+def named_project_folders(projects, text):
+    """Match registered names in Chinese or English text without matching inside other identifiers."""
+    return [p.path for p in projects if p.name and re.search(
+        r'(?<![a-zA-Z0-9_])' + re.escape(p.name) + r'(?![a-zA-Z0-9_])', text, re.I)]
+
+
+def new_worker_folder(user, manager, project, category_folder):
+    """Resolve the shared working directory for a category conversation."""
+    from pga.agents import pool
+    keys = ((user.preferences or {}).get('agent_access') or {}).get('keys') or {}
+    bound = (keys.get(manager) or {}).get('folder') or category_folder
+    if bound:
+        base = Path(bound)
+        if not base.is_dir():
+            raise ValueError(f'分类目录不可用：{base}')
+    else:
+        root = Path(pool.load()['run']['workspace_root']).expanduser()
+        label = project.strip()
+        if not label or label in ('.', '..') or re.search(r'[/\\\x00]', label):
+            label = manager.replace('chat:', '')
+        base = root / 'conversations' / 'categories' / str(user.id) / label
+        base.mkdir(parents=True, exist_ok=True)
+    return str(base)
+
+
+def worker_folder(user, manager, context, category_folder, feed, task, text, bucket, attached, projects, choice):
+    """Resolve the execution directory separately from the level of permission in that directory.
+
+    A shared feed is a view over many independent workers. Never publish a
+    task-specific inferred directory back to that feed.
+    """
+    from pga.agents.access import access_key
+    prefs = (user.preferences or {}).get('agent_access') or {}
+    keys = prefs.get('keys') or {}
+    def saved_folder(key):
+        return (keys.get(access_key(user, key)) or {}).get('folder', '') if key else ''
+
+    folder = saved_folder(manager) or saved_folder(context) or category_folder or saved_folder(feed)
+    if folder:
+        return folder if os.path.isdir(folder) else choice
+    fallback = (prefs.get('default') or {}).get('folder') or ''
+    if bucket != 'execute':
+        return fallback
+    # Use the original words and the title of a *validated* related conversation.
+    # Never use a merely suggested conversation from another category.
+    words = task['text'] if task['text'] in text else text
+    title = ((user.preferences or {}).get('chat_titles') or {}).get(context, '')
+    matches = named_project_folders(projects(), words) or named_project_folders(projects(), title)
+    if len(matches) == 1:
+        return matches[0]
+    if choice is not None:
+        return choice
+    if len(matches) > 1:
+        return None
+    changing_existing = re.search(r'修(?:一下|复|好|改|正)|改(?:一下|动|成)|调整|优化|移动|挪|fix\b|refactor\b|adjust\b', text, re.I)
+    source_reference = re.search(r'源码|代码库|仓库|codebase|repository', text, re.I)
+    if not fallback and ((attached and (changing_existing or needs_code(task))) or (source_reference and changing_existing)):
+        return None
+    return fallback
 
 
 def routing_candidates(rt, user, project, text):
@@ -360,7 +578,7 @@ def routing_candidates(rt, user, project, text):
         if data.get('regen_of') or data.get('note'):
             continue
         key = data['conversation']
-        if key in feeds:
+        if qa_pool.worker_prefix(key):
             key = qa_pool.turn_thread(key, run)
         add(key, question[:60], question + ' ' + (answer or ''), at.isoformat())
     query = base.where(AgentRun.data['conversation'].as_string() == manager).with_only_columns(
@@ -368,7 +586,7 @@ def routing_candidates(rt, user, project, text):
     for data, at in rt.session.execute(query):
         for t in (data.get('dispatch') or {}).get('tasks', []):
             key = t.get('worker') or t.get('key')
-            if qa_pool.summary_of(key) in feeds or key in rows:
+            if qa_pool.public_key(key) in feeds or key in rows:
                 add(key, t.get('title') or '', (t.get('text') or '')[:200], at.isoformat())
     terms = tokens(text)
     for c in rows.values():
@@ -382,7 +600,7 @@ def fallback_context(text, candidates):
              (len(c['title']) >= 3 and any(q + c['title'] + end in text for q, end in [('「','」'), ('《','》'), ('“','”')]))]
     if len(named) == 1:
         return named[0]['key']
-    if not re.search(r'继续|接着|上(?:一|次|面)|刚才|之前|刚刚|前面|再(?:解释|展开|说|详细)|follow.up|continue|previous', text, re.I):
+    if not re.search(r'继续|接着|上(?:一|次|面)|刚才|之前|刚刚|前面|再(?:给我|帮我)?(?:解释|展开|说|详细|优化|改进)|follow.up|continue|previous', text, re.I):
         return ''
     ranked = [c for c in candidates if c.get('overlap', 0) >= 2]
     if ranked and (len(ranked) == 1 or ranked[0]['overlap'] > ranked[1]['overlap']):
@@ -396,6 +614,12 @@ def fallback_context(text, candidates):
 
 
 async def plan(text, context='', *, rt=None, user=None, project='', candidates=None, reply_target=None):
+    if reply_target:
+        # The user selected the conversation. Keep the whole message as one turn.
+        task, = jobs_of(fallback(text))
+        task.update(context=reply_target['key'],
+                    agent=reply_target['agent'], why='继续所选回答的原对话')
+        return {'planner': 'reply', 'tasks': [task]}
     t0 = time.monotonic()
     if rt is not None and user is not None and project:
         from pga import project_context
@@ -404,11 +628,6 @@ async def plan(text, context='', *, rt=None, user=None, project='', candidates=N
         context = project
     cands = [{**c, 'key': str(c.get('key'))[:120], 'title': re.sub(r'\s+', ' ', str(c.get('title') or ''))[:60]}
              for c in (candidates or []) if isinstance(c, dict) and c.get('key')][:20]
-    if reply_target:
-        target = reply_target['key']
-        cands = [reply_target] + [c for c in cands if c['key'] != target][:19]
-        context = (f"用户点了 {target} 的「追问这条回答」。只把依赖所选回答的任务分配给它。"
-                   "独立任务的 context 留空，依赖其他会话的任务使用对应的 key。\n" + context)
     ranking = None
     if rt is not None and user is not None:
         bind = rt.session.get_bind().engine
@@ -417,21 +636,20 @@ async def plan(text, context='', *, rt=None, user=None, project='', candidates=N
     try:
         from pga.agent.common import parse_json
         remaining = max(0, t0 + BUDGET - time.monotonic())
-        answer = await asyncio.wait_for(_deepseek(text, context, cands), remaining)
-        tasks, planner = _clean(parse_json(answer), {c['key'] for c in cands}, text), 'deepseek'
+        answer = await asyncio.wait_for(_request_plan(text, context, cands), remaining)
+        raw, planner = answer if isinstance(answer, tuple) else (answer, 'semantic')
+        tasks = _clean(parse_json(raw), {c['key'] for c in cands}, text)
     except Exception:  # noqa: BLE001 - any failure: the whole paragraph as one task, on time
         tasks, planner = fallback(text), 'rules'
         tasks[0]['context'] = fallback_context(text, cands)
     jobs = jobs_of(tasks)
-    if reply_target and len(jobs) == 1 and (planner == 'rules' or not jobs[0]['context']):
-        jobs[0]['context'] = reply_target['key']
     tools_only = project not in FREE_CATEGORIES
-    out = {'planner': planner, 'fallback': planner != 'deepseek', 'tools_only': tools_only}
+    out = {'planner': planner, 'fallback': planner == 'rules', 'tools_only': tools_only}
     if ranking is None:
         out['tasks'] = [{**j, 'agent': None, 'why': ''} for j in jobs]
         return out
     try:
-        ranks, load, labels = await asyncio.wait_for(ranking, max(0, t0 + 2.45 - time.monotonic()))
+        ranks, load, labels = await asyncio.wait_for(ranking, max(0.1, t0 + 2.45 - time.monotonic()))
     except TimeoutError:
         out['tasks'] = [{**j, 'agent': None, 'why': '分配超时，请重试'} for j in jobs]
         return out

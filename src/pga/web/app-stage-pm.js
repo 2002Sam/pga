@@ -4,7 +4,7 @@
 function stPmIsManager(n) { return !!(n && n.type === "win" && n.managerProject && n.key?.startsWith("chat:pm-")); }
 const stPmName = id => id?.startsWith("pj:") && id.length > 3 ? id.slice(3) : null;
 function stPmInit(saved) {
-  if (saved?.pmPages) { stPmSingle(); return; }
+  if (saved?.pmPages) return;
   // Old snapshots stored all managers as folded because the pinned pane ignored
   // that flag. Bring only its current manager back as a page, preserving drafts.
   let old = null;
@@ -16,29 +16,21 @@ function stPmInit(saved) {
   for (const m of managers) {
     m.mini = false;
     m.small = old?.shut || m !== current;
-    if (!m.bw) m.bw = Math.min(480, stHalfWidth());
+    if (!m.bw) m.bw = stHalfWidth();
   }
   if (current) { ST.pmCat = "pj:" + current.managerProject; stPmActivate(current); }
 }
-// One manager is present on the canvas. Other categories retain their mounted
-// documents in a hidden cache, so moving between categories cannot discard drafts.
+// Multiple category managers can stay visible on the canvas simultaneously.
+// Activating a manager wakes that manager (including any previously parked one)
+// without hiding or unpinning managers of other categories.
 function stPmActivate(manager) {
-  for (const n of ST.nodes.filter(stPmIsManager)) {
-    n.managerParked = n !== manager;
-    try { const w = n.el?.querySelector('iframe')?.contentWindow, state = w?.S;
-      if (state) { state.stageDormant = n.managerParked; if (!n.managerParked) w.pgaStageActivated?.(); }
-    } catch {}
-    if (n.managerParked) {
-      delete n.screenPin;
-      if (n.el) n.el.hidden = true;
-    }
-  }
-}
-function stPmSingle() {
-  const active = ST.nodes.filter(n => stPmIsManager(n) && !n.managerParked);
-  if (active.length < 2) return;
-  const current = active.find(n => n.id === ST.focus) || active.slice().sort((a,b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0))[0];
-  stPmActivate(current);
+  if (!stPmIsManager(manager)) return;
+  manager.managerParked = false;
+  try {
+    const w = manager.el?.querySelector('iframe')?.contentWindow, state = w?.S;
+    if (state) { state.stageDormant = false; w.pgaStageActivated?.(); }
+  } catch {}
+  if (manager.el) manager.el.hidden = false;
 }
 function stPmUnitId(u) {
   if (u.kind === "cat") return u.g?.id || null;
@@ -115,10 +107,10 @@ function stPmGo(id = ST.pmCat) {
 
 // Every project on this stage gets a tab. Only expanded chats are navigation targets.
 function stPmUpdateProjects(wins, expanded, recent) {
-  const manager = wins.find(stPmIsManager);
+  const managers = wins.filter(stPmIsManager);
   const targets = new Map();
   ST.pmProjectTargets = targets;
-  if (!manager) return;
+  if (!managers.length) return;
   const visible = new Set(expanded);
   for (const w of wins) {
     const name = stPmName(stGroupOf(w)?.id);
@@ -128,30 +120,104 @@ function stPmUpdateProjects(wins, expanded, recent) {
     const time = stMapTime(w, recent);
     if (!targets.get(name) || time > targets.get(name).time) targets.set(name, {node:w, time});
   }
-  manager.el?.querySelector('iframe')?.contentWindow?.pmRenderProjects?.();
+  for (const w of ST.nodes || []) {
+    if (w.type !== 'win' || !w.managerParked || !stPmIsManager(w)) continue;
+    const name = w.managerProject;
+    if (name && !targets.has(name)) targets.set(name, null);
+  }
+  for (const manager of managers) {
+    manager.el?.querySelector('iframe')?.contentWindow?.pmRenderProjects?.();
+  }
 }
-async function stPmSwitchProject(name) {
+function stPmPark(manager) {
+  if (!stPmIsManager(manager)) return;
+  manager.managerParked = true;
+  delete manager.screenPin;
+  delete manager.managerBeside;
+  if (manager.el) {
+    manager.el.hidden = true;
+    manager.el.classList?.remove('st-screen-pinned');
+    try {
+      const state = manager.el.querySelector('iframe')?.contentWindow?.S;
+      if (state) state.stageDormant = true;
+    } catch {}
+  }
+}
+async function stPmSwitchProject(name, fromId) {
   const source = ST.pmProjectTargets?.get(name)?.node;
   if (!ST.pmProjectTargets?.has(name)) return;
-  const pinned = stWins().find(n => stPmIsManager(n) && n.screenPin && !n.small && !n.mini);
-  if (pinned || !source || !ST.nodes.includes(source) || !ST.pos?.has(source.id) || source.small || source.mini) {
+  const existing = stWins().find(n => stPmIsManager(n) && n.managerProject === name && !n.small && !n.mini);
+  const origin = fromId
+    ? ST.nodes.find(n => n.id === fromId && stPmIsManager(n))
+    : ST.nodes.find(n => n.id === ST.focus && stPmIsManager(n));
+  if (origin?.screenPin && !ST.pinLayerCollapsed && !origin.small && !origin.mini && !origin.managerParked) {
+    if (origin.managerProject === name) {
+      stFocus(origin.id);
+      return;
+    }
+    const current = window.pmBeginManagerOpen?.();
+    const existingNode = ST.nodes.find(n => n.type === 'win' && n.managerProject === name && n.key?.startsWith('chat:pm-'));
+    let key = existingNode?.key;
+    if (!key) {
+      try {
+        const resolved = await window.pmResolveManager(name);
+        if ((current && !current()) || S.view !== 'stage' || !ST.pmProjectTargets?.has(name)) return;
+        key = resolved?.manager;
+      } catch (err) {
+        if (!current || current()) toast(err.message);
+        return;
+      }
+      if (!key?.startsWith('chat:pm-')) {
+        toast(L('未找到这个分类的管理员', 'No manager found for this category'));
+        return;
+      }
+      if (!ST.nodes.includes(origin) || !origin.screenPin || ST.pinLayerCollapsed || origin.small || origin.mini || origin.managerParked) return;
+    }
+    const rect = origin.el.getBoundingClientRect();
+    const arenaRect = $('#starena').getBoundingClientRect();
+    const pinnedFrom = {
+      screenPin: {...origin.screenPin, moved:true, x:rect.left - arenaRect.left, y:rect.top - arenaRect.top},
+      ord: origin.ord,
+      bw: origin.bw,
+      overviewOrder: origin.overviewOrder,
+    };
+    stPmPark(origin);
+    return stOpen(key, {managerProject: name, pinnedFrom});
+  }
+  if (existing?.screenPin && !ST.pinLayerCollapsed) {
+    if (!origin || existing === origin) { stFocus(existing.id); return; }
+    const rect = origin.el.getBoundingClientRect(), arenaRect = $('#starena').getBoundingClientRect();
+    Object.assign(existing.screenPin, {moved:true, x:rect.left - arenaRect.left, y:rect.top - arenaRect.top});
+    stFocus(existing.id); stPinPlace($('#starena')); stSave();
+    return;
+  }
+  const arena = $("#starena");
+  const originPos = origin && ST.pos?.get(origin.id);
+  const originLeft = origin?.el?.getBoundingClientRect().left;
+  const dx = originPos && arena ? originPos.x - arena.scrollLeft : null;
+  let manager;
+  if (!source || !ST.nodes.includes(source) || !ST.pos?.has(source.id) || source.small || source.mini) {
     const current = window.pmBeginManagerOpen();
-    if (pinned?.managerProject === name) return;
     try {
       const {manager:key} = await window.pmResolveManager(name);
       if (!current() || S.view !== 'stage' || !ST.pmProjectTargets?.has(name)) return;
-      if (pinned && (!ST.nodes.includes(pinned) || pinned.managerParked || !pinned.screenPin || pinned.small || pinned.mini)) return;
       if (!key?.startsWith('chat:pm-')) throw Error(L('未找到这个分类的管理员', 'No manager found for this category'));
-      stOpen(key, {managerProject:name, pinnedFrom:pinned});
+      manager = stOpen(key, {managerProject:name});
     } catch (err) { if (current()) toast(err.message); }
-    return;
+  } else {
+    manager = await pmPanelStageOpen(source.id);
   }
-  const manager = await pmPanelStageOpen(source.id);
   const pos = manager && ST.pos?.get(manager.id);
-  if (pos && !manager.managerParked && ST.focus === manager.id) {
-    const arena = $("#starena");
-    const [inset] = stPinViewport(manager, arena);
-    arena.scrollTo({left:pos.x - inset, behavior:'instant'});
+  if (dx != null && pos && !manager.managerParked && ST.focus === manager.id) {
+    if (pos.x < dx) {
+      ST.sortLead = (ST.sortLead || 0) + dx - pos.x;
+      stRender();
+    }
+    stKeepAnchor({id:manager.id, dx});
+    if (originLeft != null && manager.el) {
+      const offset = manager.el.getBoundingClientRect().left - originLeft;
+      if (Math.abs(offset) >= 1) arena.scrollBy({left:offset, behavior:'instant'});
+    }
     ST.managerScrollLeft = arena.scrollLeft;
   }
 }

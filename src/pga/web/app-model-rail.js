@@ -40,12 +40,15 @@ function mrRemember(p) {
   if (mrRail?.isConnected) mrDraw();
 }
 window.mrRemember = mrRemember;
-function mrRecent() {
+function mrSavedModels() {
   let saved = [];
   try { saved = JSON.parse(localStorage.getItem(MR_RECENT_KEY + S.uid)) || []; } catch {}
+  return Array.isArray(saved) ? mrUniqueModels(saved) : [];
+}
+function mrRecent() {
   const available = new Set(S.agents.filter(a => a.available !== false).map(a => a.name));
   const usable = p => available.has(p.agent) && (!S.agentOpts?.[p.agent] || mrOption(S.agentOpts[p.agent], p));
-  const recent = Array.isArray(saved) ? mrUniqueModels(saved).filter(usable) : [];
+  const recent = mrSavedModels().filter(usable);
   return (recent.length ? recent : mrUniqueModels(mrPresets()).filter(usable)).slice(0,MR_RECENT_LIMIT);
 }
 function mrModels(o) {
@@ -55,25 +58,22 @@ function mrOption(o,p) { return mrModels(o).find(m=>m.id===p.model&&(!p.effort||
 function mrCatalog(opts, agents = S.agents) {
   return agents.filter(a=>a.available!==false).flatMap(a => mrModels(opts[a.name]).map(m => ({
     agent:a.name, model:m.id, label:m.label || m.id, efforts:m.efforts || [],
-    effort:(m.efforts || []).some(e => e.id === opts[a.name].default_effort) ? opts[a.name].default_effort : m.default_effort || ''
+    effort:''
   })));
 }
 window.mrConversationKey = () => mrKey();
-function mrKey() { return S.lineView ? S.lineTarget || '' : S.chat || S.imp?.key || ''; }
-window.mrCurrent = () => {
-  const key=mrKey(), agent=S.chatAgent || 'auto', o=S.agentOpts?.[agent];
-  const model=S.chatModel?.[key] || o?.default_model || '';
-  return {agent,model,effort:S.chatEffort?.[key] || o?.default_effort || o?.models?.find(m=>m.id===model)?.default_effort || ''};
-};
+function mrKey() { return S.lineView ? S.lineTarget || '' : S.imp?.key || S.chat || ''; }
+window.mrCurrent = () => chatShownChoice(mrKey());
 let mrApplyVersion=0;
 window.mrApply = async (p, expectedKey = mrKey(), freshOptions = null) => {
   const key=mrKey(), version=++mrApplyVersion;
+  const automatic = p.agent === "auto";
   if (key !== expectedKey) return false;
-  if(!S.agents.some(a=>a.name===p.agent&&a.available!==false)) throw Error('这个 Agent 当前不可用，请重新选择');
-  const o=freshOptions || S.agentOpts?.[p.agent] || await api(`/v1/agents/${encodeURIComponent(p.agent)}/options`);
+  if(!automatic && !S.agents.some(a=>a.name===p.agent&&a.available!==false)) throw Error('这个 Agent 当前不可用，请重新选择');
+  const o=automatic ? null : freshOptions || S.agentOpts?.[p.agent] || await api(`/v1/agents/${encodeURIComponent(p.agent)}/options`);
   if(version!==mrApplyVersion || key!==mrKey()) return false;
-  const model=mrOption(o,p);
-  if(!model || (p.effort && !model.efforts?.some(e=>e.id===p.effort))) throw Error('这个模型或强度当前不可用，请重新选择');
+  const model=automatic ? null : mrOption(o,p);
+  if(!automatic && (!model || (p.effort && p.effort !== 'fast' && !model.efforts?.some(e=>e.id===p.effort)))) throw Error('这个模型或强度当前不可用，请重新选择');
   // A single-model selection explicitly leaves the saved multi-answer mode.
   if ((S.multi?.length || 0) > 1 || (S.chatMulti?.[key]?.length || 0) > 1) {
     if (key) await api(`/v1/users/${S.uid}/chat-multi`, { method: 'PUT', body: { key, agents: [] } });
@@ -81,13 +81,16 @@ window.mrApply = async (p, expectedKey = mrKey(), freshOptions = null) => {
     if(version!==mrApplyVersion || key!==mrKey()) return false;
     S.multi = [];
   }
-  S.agentOpts[p.agent]=o; S.chatAgent=p.agent;
+  if (o) S.agentOpts[p.agent]=o;
+  if (S.chatFastPrev) delete S.chatFastPrev[key];
+  S.chatAgent=p.agent;
   S.chatModel={...(S.chatModel||{}),[key]:p.model};
   const previousEffort = S.chatEffort?.[key];
-  const effort = p.effort ?? (model.efforts?.some(e => e.id === previousEffort) ? previousEffort : '');
+  const effort = p.effort ?? (model?.efforts?.some(e => e.id === previousEffort) ? previousEffort : '');
   S.chatEffort={...(S.chatEffort||{}),[key]:effort};
   if (typeof chatChoiceSave === 'function') chatChoiceSave(key);
-  mrRemember(p); rerenderComposer(); return true;
+  if (!automatic) mrRemember(p);
+  rerenderComposer(); return true;
 };
 function mrTarget() {
   // Each embedded conversation owns its controls; the stage has no global rail.
@@ -131,7 +134,7 @@ function mrFit() {
   const end = track.getBoundingClientRect().right;
   const buttons = [...track.children];
   const firstOverflow = buttons.findIndex(b => b.getBoundingClientRect().right > end);
-  buttons.forEach((b,i) => b.classList.toggle('mr-overflow', firstOverflow >= 0 && i >= firstOverflow));
+  buttons.forEach((b,i) => b.classList.toggle('mr-overflow', i > 0 && firstOverflow >= 0 && i >= firstOverflow));
 }
 let mrRail, mrSignature='', mrPending=-1, mrVersion=0;
 function mrIndex(presets,target) {
@@ -146,25 +149,56 @@ async function mrChoose(index) {
   finally { if(version===mrVersion) {mrPending=-1;mrDraw();} }
 }
 // Keep the slider mounted while the recent-model buttons and composer refresh.
+let mrEffortUpdating = false;
 function mrSyncEffort() {
   const control = mrRail.querySelector('.mr-effort');
   const select = document.querySelector('#chatEffort');
-  control.hidden = !select || S.multi?.length > 1 || !!S.chatSplits?.[S.chat];
+  const current = window.mrCurrent(), key = mrKey();
+  const catalog = S.agentOpts?.[current.agent];
+  const family = catalog?.via === 'antigravity cli' && current.model.match(/^(gemini-4-(?:neon|carbon))-(low|medium|high|xhigh)$/);
+  const variants = family ? ['low','medium','high','xhigh'].map(level => ({
+    level, model: catalog.models.find(m => m.id === family[1] + '-' + level)
+  })).filter(v => v.model) : [];
+  control.hidden = (!select && variants.length < 2) || S.multi?.length > 1 || !!S.chatSplits?.[S.chat];
   if (control.hidden) { delete control.dataset.scope; return; }
 
-  const current = window.mrCurrent(), key = mrKey();
+  if (variants.length > 1) {
+    const scope = JSON.stringify([S.uid, key, current.agent, current.model, variants.map(v => v.level)]);
+    if (control.dataset.scope === scope) return;
+    const previous = control.querySelector('input'), input = previous.cloneNode(false);
+    previous.replaceWith(input);
+    control.dataset.scope = scope;
+    input.step = '1';
+    input.max = variants.length - 1;
+    input.value = variants.findIndex(v => v.level === family[2]);
+    input.oninput = () => {
+      const level = variants[Number(input.value)].level;
+      const label = L(EFF_ZH[level], level);
+      control.querySelector('output').textContent = label;
+      input.setAttribute('aria-valuetext', label);
+    };
+    input.onchange = async () => {
+      if (!input.isConnected || key !== mrKey() || window.mrCurrent().model !== current.model) return;
+      const {model} = variants[Number(input.value)];
+      try { await window.mrApply({agent:current.agent, model:model.id, label:model.label, effort:''}, key); }
+      catch (err) { delete control.dataset.scope; mrDraw(); toast(err.message); }
+    };
+    input.oninput();
+    return;
+  }
   const options = new Map(Array.from(select.options, o => [o.value, o.textContent]));
-  const levels = PD_EFFORTS.filter(([id]) => options.has(id)).map(([id, zh, en]) => [id, L(zh, en)]);
+  const levels = PD_MODEL_LEVELS.filter(([id]) => options.has(id)).map(([id, zh, en]) => [id, L(zh, en)]);
   for (const [id, label] of options) {
     if (!levels.some(([known]) => known === id)) levels.push([id, label]);
   }
   const scope = JSON.stringify([S.uid, key, current.agent, current.model, levels]);
-  const chosen = S.chatEffort?.[key] || '';
+  const chosen = select.value;
   let input = control.querySelector('input');
-  if (control.dataset.scope !== scope) {
+  if (control.dataset.scope !== scope && !mrEffortUpdating) {
     const fresh = input.cloneNode(false);
     input.replaceWith(fresh); // an old drag must not commit against the new model
     input = fresh;
+    input.step = 'any';
   }
   function preview() {
     const [, label] = levels[Math.round(input.value)];
@@ -173,30 +207,36 @@ function mrSyncEffort() {
   }
   if (control.dataset.scope !== scope || control.dataset.chosen !== chosen) {
     input.max = levels.length - 1;
-    input.value = Math.max(0, levels.findIndex(([id]) => id === chosen));
+    if (!mrEffortUpdating) input.value = Math.max(0, levels.findIndex(([id]) => id === chosen));
     control.dataset.scope = scope;
     control.dataset.chosen = chosen;
     preview();
   }
-  input.oninput = preview;
-  input.onchange = () => {
-    if (control.hidden || !input.isConnected || mrKey() !== key || select !== document.querySelector('#chatEffort')) return;
+  function updateEffort(commit = false) {
+    preview();
+    const liveSelect = document.querySelector('#chatEffort');
+    if (control.hidden || !input.isConnected || mrKey() !== key || !liveSelect) return;
     const [effort] = levels[Math.round(input.value)];
-    // An automatic choice sends the configured default, just like a fresh composer.
-    select.value = effort || select.dataset.defaultEffort || '';
-    select.dispatchEvent(new Event('change')); // refresh the existing menu's caption
-    S.chatEffort[key] = effort;
-    chatChoiceSave(key);
-    control.dataset.chosen = effort;
-    if (effort) mrRemember({...current, effort});
-    else mrDraw();
+    if (!commit && (effort === "fast" || liveSelect.value === "fast")) return;
+    if (liveSelect.value !== effort) {
+      control.dataset.chosen = effort;
+      liveSelect.value = effort;
+      mrEffortUpdating = true;
+      try { liveSelect.dispatchEvent(new Event('change', {bubbles:true})); }
+      finally { mrEffortUpdating = false; }
+    }
+    return effort;
+  }
+  input.oninput = () => updateEffort();
+  input.onchange = () => {
+    const effort = updateEffort(true);
+    if (effort) mrRemember({...window.mrCurrent(), effort});
   };
   input.onkeydown = e => {
     const delta = {ArrowLeft:-1, ArrowDown:-1, ArrowRight:1, ArrowUp:1}[e.key];
     if (!delta) return;
     e.preventDefault();
     input.value = Math.max(0, Math.min(levels.length - 1, Math.round(input.value) + delta));
-    preview();
     input.onchange();
   };
 }
@@ -214,7 +254,10 @@ function mrDraw() {
   if(!mrRail.hidden) mrPlace();
   if(mrRail.hidden)return;
   mrSyncEffort();
-  const ps=mrRecent(), index=mrPending>=0?mrPending:mrIndex(ps,target), sig=JSON.stringify([ps,index]);
+  const current=target.mrCurrent(), recent=mrRecent();
+  const ps=mrValid(current)
+    ? [{agent:current.agent,model:current.model},...recent.filter(p=>mrIdentity(p)!==mrIdentity(current))].slice(0,MR_RECENT_LIMIT) : recent;
+  const index=mrPending>=0?mrPending:mrIndex(ps,target), sig=JSON.stringify([ps,index]);
   if(sig===mrSignature)return;mrSignature=sig;
   mrDisplayed=ps;
   mrSizeObserver.disconnect();
@@ -281,7 +324,7 @@ async function mrSettings(target = mrPickerTarget()) {
   try { if (window.top !== window && window.top.mrSettings) return window.top.mrSettings(target); } catch {}
   if (!target?.mrApply) { toast('请先打开要切换模型的对话'); return; }
   const key=target.mrConversationKey(), current=target.mrCurrent(), focus=document.activeElement;
-  const box=modal(`<div class="mp-head"><div><h2>选择模型</h2><p class="muted">点击即切换，并自动测试一次简短回答</p></div><button data-mp-close aria-label="关闭模型选择">×</button></div><input class="mp-search" type="search" placeholder="搜索模型或 Agent" aria-label="搜索模型或 Agent"><div class="mp-filters"></div><div class="mp-status" role="status">正在加载可用模型…</div><div class="mp-list"></div><div class="mp-footer"></div><div class="mp-result" role="status" aria-live="polite"></div>`);
+  const box=modal(`<div class="mp-head"><div><h2>选择模型</h2><p class="muted">点击即切换，并自动测试一次简短回答</p></div><button data-mp-close aria-label="关闭模型选择">×</button></div><input class="mp-search" type="search" placeholder="搜索模型或 Agent" aria-label="搜索模型或 Agent"><button type="button" data-mp-auto>自动选择</button><div class="mp-filters"></div><div class="mp-status" role="status">正在加载可用模型…</div><div class="mp-list"></div><div class="mp-footer"></div><div class="mp-result" role="status" aria-live="polite"></div>`);
   box.classList.add('model-picker'); box.setAttribute('role','dialog'); box.setAttribute('aria-modal','true'); box.setAttribute('aria-label','选择模型');
   let rows=[], opts={}, chosen=null, filter='', loadVersion=0;
   const loads=new Set(), q=s=>box.querySelector(s);
@@ -292,6 +335,10 @@ async function mrSettings(target = mrPickerTarget()) {
   const observer=new MutationObserver(()=>{if(!box.isConnected)cleanup();});
   observer.observe(document.body,{childList:true});
   q('[data-mp-close]').onclick=close;
+  q('[data-mp-auto]').onclick=async()=>{
+    try { if (await target.mrApply({agent:'auto',model:'',effort:''}, key)) close(); }
+    catch (err) { toast(err.message); }
+  };
   box.addEventListener('keydown', e => {
     if(e.key==='Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     if(e.key==='Tab') { const xs=[...box.querySelectorAll('button:not(:disabled),input,select')].filter(x=>x.getClientRects().length); const first=xs[0],last=xs.at(-1); if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();} }
@@ -309,7 +356,7 @@ async function mrSettings(target = mrPickerTarget()) {
       const selected=chosen&&mrIdentity(p)===mrIdentity(chosen), result=session.results.get(mrTestKey(p));
       return `<button class="mp-model ${selected?'on':''}" data-model-index="${rows.indexOf(p)}" aria-pressed="${!!selected}"><span><strong>${esc(p.label)}</strong><small>${esc(mrKind(p))}</small>${result?`<small class="mp-test ${result.state}" title="${esc(result.error||result.reply||'')}">${labels[result.state]}</small>`:''}</span><span class="mp-check">${selected?'✓':''}</span></button>`;
     }).join('') : '<p class="muted">没有匹配的模型</p>';
-    q('.mp-footer').innerHTML=chosen ? `<div class="mp-selection"><strong>${esc(chosen.label)}</strong><span>当前模型 · ${esc(mrKind(chosen))}</span></div><div class="mp-actions">${chosen.efforts.length?`<label>思考强度 <select aria-label="思考强度"><option value="" ${!chosen.effort?'selected':''}>默认</option>${chosen.efforts.map(e=>`<option value="${esc(e.id)}" ${e.id===chosen.effort?'selected':''}>${esc(e.label||e.id)}</option>`).join('')}</select></label>`:''}</div>` : '<span class="muted">点击一个模型即可切换</span>';
+    q('.mp-footer').innerHTML=chosen ? `<div class="mp-selection"><strong>${esc(chosen.label)}</strong><span>当前模型 · ${esc(mrKind(chosen))}</span></div><div class="mp-actions">${chosen.efforts.length?`<label>思考强度 <select aria-label="思考强度"><option value="" ${!chosen.effort?'selected':''}>自动</option>${chosen.efforts.map(e=>`<option value="${esc(e.id)}" ${e.id===chosen.effort?'selected':''}>${esc(e.label||e.id)}</option>`).join('')}</select></label>`:''}</div>` : '<span class="muted">点击一个模型即可切换</span>';
     const result=session.last&&session.results.get(mrTestKey(session.last)), panel=q('.mp-result');
     panel.className=`mp-result ${result?.state||''}`;
     panel.innerHTML=result ? `<strong>${result.switchFailed?'未能切换模型':result.state==='passed'?'可以正常回答':result.state==='failed'?'本次测试未通过':labels[result.state]}</strong>${result.state==='passed'?`<span class="mp-duration">${Number.isFinite(result.duration_s)?`${Number(result.duration_s.toFixed(1))} 秒`:''}</span><p>回答：${esc(result.reply)}</p>${result.model?`<p class="muted">返回模型：${esc(result.model)}</p>`:''}`:result.state==='testing'?'<p>已切换。正在请求一句简短回答…</p>':result.error?`<p>${esc(result.error)}</p>`:''}${['passed','failed','cancelled'].includes(result.state)&&!result.switchFailed?'<button data-mp-test>重新测试</button>':''}` : '<p>选择后会在这里显示实际回答和测试结果。</p>';

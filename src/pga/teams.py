@@ -56,7 +56,7 @@ TASK_ROLE = {"synthesis": "researcher", "deep_research": "researcher", "explorat
              "motivation_forward": "lead", "aim_expand": "lead", "critical_validation": "critic", "evolution_review": "critic",
              "high_priority_artifact": "maker"}
 FAMILY = {"codex_local": "openai", "claude_local": "anthropic", "codebuddy_local": "codebuddy", "hermes_local": "hermes",
-          "llm": "pga", "gemini_local": "google", "opencode_local": "opencode"}
+          "llm": "pga", "gemini_local": "google", "antigravity_local": "google", "opencode_local": "opencode"}
 
 PLAN = """You coordinate a small team of AI agents from different makers working for one user on a long-range aim.
 Plan this round: pick at most three concrete tasks that move the aim forward now, each for one teammate role

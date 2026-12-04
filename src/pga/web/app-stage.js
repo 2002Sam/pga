@@ -14,9 +14,15 @@
    height; their width changes only when you drag their edges. Drag a window by its title bar to move it along the row:
    the others slide aside. */
 
-const ST = { nodes: [], focus: null, drag: null, positionMarks: {}, markHistory: [], markIndex: -1 };
+const ST = { nodes: [], _focus: null,
+  get focus() { return this._focus; },
+  set focus(id) {
+    this._focus = id;
+    if (id) stRememberSelectedPage(id);
+  },
+  drag: null, positionMarks: {}, markHistory: [], markIndex: -1 };
 window.ST = ST;                                     // a window's page reaches its stage through this (返回, 全图)
-const ST_CATW = 22, ST_LINE = 6, ST_GAP = 18, ST_CW = 190, ST_CH = 78, ST_WW = 660, ST_TAB = 150, ST_TH = 30, ST_PADX = 12, ST_LW = 224;
+const ST_CATW = 22, ST_LINE = 6, ST_GAP = 6, ST_CW = 190, ST_CH = 78, ST_WW = 660, ST_TAB = 150, ST_TH = 30, ST_PADX = 12, ST_LW = 224;
 const ST_SMALL = 320;                               // the width of a narrowed page: smallish, still a whole page
 const ST_MINI = { w: 300, h: 210 };                 // a window made small (–): a little page you can pull to any size
 const ST_T = {
@@ -26,8 +32,27 @@ const ST_T = {
 const ST_PIN = (n) => (["conv", "topic"].includes(n.type) ? 0 : n.type === "skill" ? 2 : 1);      // which input: conversations, data, skills
 const ST_PINS = [["对话引用", "Conversations"], ["数据引用", "Data"], ["技能引用", "Skills"]];
 const ST_OUTS = [["拉线：把这段对话问过的交给另一个窗口", "Pull a wire: what was asked here, into another window"], ["拉线：把这段对话读过、改过的交给另一个窗口", "Pull a wire: what this conversation read and changed"], ["拉线：把这段对话用过的技能交给另一个窗口", "Pull a wire: the skills this conversation used"]];
-const stTitle = (key) => (key ? S.chats?.find((c) => c.key === key)?.title || pjRecentByKey(key)?.title || ST.nodes.find((n) => n.key === key && n.title)?.title || key : L("新对话", "New chat"));   // prefer the latest name while the timeline refreshes
-const stNodeTitle = n => n.file ? n.title || n.file.path : n.readingKey && n.title ? n.title : stTitle(n.key);
+const isRawConvKey = (v) => typeof v === "string" && /^(?:chat|run|agent|cat|imp|c|node|exchange|second|multi|regen|new):/i.test(v);
+const stTitle = (key) => {
+  if (!key) return L("新对话", "New chat");
+  if (typeof isQaFeed === "function" && isQaFeed(key)) return L("对话总集", "Conversations");
+  const titled = S.chatTitles?.[key];
+  if (titled && titled !== key && !isRawConvKey(titled)) return titled;
+  const chat = S.chats?.find(c => c.key === key);
+  if (chat?.title && chat.title !== key && !isRawConvKey(chat.title)) return chat.title;
+  const recent = pjRecentByKey(key);
+  if (recent?.title && recent.title !== key && !isRawConvKey(recent.title)) return recent.title;
+  const saved = ST.nodes.find(n => n.key === key && n.title && n.title !== key && !isRawConvKey(n.title));
+  if (saved) return saved.title;
+  return isRawConvKey(key) ? L("新对话", "New chat") : key;
+};
+const stNodeTitle = n => {
+  if (n.file) return n.title || n.file.path;
+  if (n.readingKey && n.title) return n.title;
+  if (typeof isQaFeed === "function" && isQaFeed(n.key)) return stTitle(n.key);
+  return (n.run && ST.tasksByChat?.get(unifiedFeedKey(n.key))?.[0]?.title) || stTitle(n.key);
+};
+if (typeof window !== "undefined") { window.stTitle = stTitle; window.stNodeTitle = stNodeTitle; }
 const stId = () => Math.random().toString(36).slice(2, 9);
 const stSL = () => $("#starena")?.scrollLeft || 0;             // the stage scrolls sideways: arena coordinates include it
 const stArena = () => { const a = $("#starena"); return a ? { w: a.clientWidth, h: a.clientHeight } : { w: 1000, h: 700 }; };
@@ -35,28 +60,89 @@ const stArena = () => { const a = $("#starena"); return a ? { w: a.clientWidth, 
 const stHalfWidth = () => Math.min(Math.max(1, stArena().w - 2 * ST_PADX), Math.max(ST_SMALL, Math.floor((stArena().w - 2 * ST_PADX - ST_GAP) / 2)));
 const stWins = () => ST.nodes.filter((n) => n.type === "win" && !n.managerParked).sort((a, b) => (a.ord ?? 0) - (b.ord ?? 0));
 function stSave() { if (!$("#vStage")?.dataset.ready) return;   // a conversation's own page (the frame in a window) runs this file too: only the stage writes the stage
-  try { localStorage.setItem("pga_st4", JSON.stringify({ v: 5, pmPages: 1, nodes: ST.nodes.map(({ max, sent, run, el, _stageSuspended, _pgRestoring, ...n }) => n), ws: ST.ws })); } catch {} }
+  try { localStorage.setItem("pga_st4", JSON.stringify({ v: 6, pmPages: 1, timeManualOrder: !!ST.timeManualOrder, nodes: ST.nodes.map(({ max, sent, run, el, _stageSuspended, _pgRestoring, ...n }) => n), ws: ST.ws })); } catch {} }
 /* each page's state: an agent still answering in it (it breathes on the map), or done since you last looked
    (numbered: 1 the latest to finish) */
-const stBusy = (n) => { try { return !!ST.liveByKey?.get(n.key)?.running || n.dispatchState === "running" || !!n.el?.querySelector("iframe")?.contentWindow?.S?.sending; } catch { return false; } };
+const stBusy = (n) => { try { return !!ST.feedRuns?.has(unifiedFeedKey(n.key)) || !!ST.liveByKey?.get(n.key)?.running || n.dispatchState === "running" || !!n.el?.querySelector("iframe")?.contentWindow?.S?.sending; } catch { return false; } };
 window.stBusy = stBusy;
-function stApplyLive(rows) {
+function stLastDone() {
+  if (!S.uid) return null;
+  if (ST.latestDone?.uid !== S.uid) {
+    ST.latestDone = {uid:S.uid, key:null, at:0};
+    try {
+      const saved = JSON.parse(localStorage.getItem('pga:last-done:' + S.uid));
+      if (typeof saved?.key === 'string' && Number.isFinite(saved.at))
+        Object.assign(ST.latestDone, {key:saved.key, at:saved.at});
+    } catch {}
+  }
+  return ST.latestDone;
+}
+function stRecordCompletion(key, at) {
+  if (!key || !Number.isFinite(at) || at <= 0) return;
+  const latest = stLastDone();
+  if (!latest || latest.at >= at) return;
+  latest.key = key; latest.at = at;
+  try { localStorage.setItem('pga:last-done:' + S.uid, JSON.stringify({key, at})); } catch {}
+}
+function stLatestCompletion() {
+  for (const n of ST.nodes) if (n.dispatchState !== 'error' && !n.completionFailed)
+    stRecordCompletion(n.key, n.completedAt);
+  return stLastDone();
+}
+function stScreenPreviews(rows) {
+  const panel = document.getElementById('stScreenPreviews');
+  if (!panel) return;
+  const prefix = S.uid + ':', groups = [];
+  for (const run of rows) {
+    const tag = run.tags?.conversation;
+    if (!tag?.startsWith(prefix) || !run.steps?.some(st => st.images?.length)) continue;
+    const key = tag.slice(prefix.length);
+    const heading = run.tags.task_title || stTitle(key);
+    const html = desktopPictures(run.steps, {live: run.id}, heading);
+    if (html) groups.push({html, at: run.started, id: run.id});
+  }
+  groups.sort((a, b) => b.at - a.at || String(a.id).localeCompare(String(b.id)));
+  const body = panel.querySelector('.st-screen-groups'), html = groups.map(group => group.html).join('');
+  if (body._screens !== html) {
+    body.innerHTML = html;
+    body._screens = html;
+  }
+  panel.hidden = !groups.length;
+}
+function stApplyLive(rows, statusOnly = false) {
   const byKey = new Map(), prefix = S.uid + ':';
   for (const r of rows) {
     const tag = String(r.tags?.conversation || '');
     if (!tag.startsWith(prefix)) continue;
     const key = tag.slice(prefix.length), old = byKey.get(key);
-    if (!old || (r.running !== old.running ? r.running : r.started > old.started)) byKey.set(key, r);
+    if (!old || (r.running !== old.running ? r.running : (r.finished || r.started) > (old.finished || old.started))) byKey.set(key, r);
   }
-  const active = JSON.stringify([...byKey].filter(([, row]) => row.running).map(([key]) => key).sort());
-  if (active !== ST.liveActiveKeys) ST.liveMapPending = true;
-  ST.liveActiveKeys = active;
+  for (const [key, row] of byKey)
+    if (!row.running && row.ok !== false) stRecordCompletion(key, row.finished * 1000);
+  const tasks = runningTasks(rows, S.uid), active = JSON.stringify(tasks);
+  if (active !== ST.liveActiveKeys) {
+    ST.runningTasks = tasks;
+    ST.tasksByChat = new Map();
+    for (const task of tasks) {
+      for (const key of [unifiedFeedKey(task.key), task.feed].filter(Boolean)) {
+        if (!ST.tasksByChat.has(key)) ST.tasksByChat.set(key, []);
+        ST.tasksByChat.get(key).push(task);
+      }
+    }
+    ST.feedRuns = new Set(tasks.map(t => t.feed).filter(Boolean));
+    ST.liveMapPending = true;
+    ST.liveActiveKeys = active;
+  }
   ST.liveByKey = byKey; ST.liveCheckedAt = Date.now();
+  if (!statusOnly && S.view === 'stage' && !globalThis.liveInputDelay?.()) stScreenPreviews(rows);
 }
 async function stPollLive() {
   if (S.view !== 'stage' || !S.uid || ST.livePolling) return;
   ST.livePolling = true;
-  try { stApplyLive(await liveSnap()); } catch {} finally { ST.livePolling = false; }
+  try {
+    const statusOnly = !!globalThis.liveInputDelay?.();
+    stApplyLive(await liveSnap(undefined, statusOnly || 'screens'), statusOnly);
+  } catch {} finally { ST.livePolling = false; }
 }
 setInterval(stPollLive, 1600);
 function stSeen(n) {                                 // finished in front of you: the page you are on, wholly in view
@@ -65,7 +151,8 @@ function stSeen(n) {                                 // finished in front of you
     && (n.mini || (n.screenPin && !n.el?.hidden) || (p.x >= a.scrollLeft - 4 && p.x + p.w <= a.scrollLeft + a.clientWidth + 4));
 }
 function stDoneNotice(n) {                           // a page finished while you were elsewhere: say so, and take you there on a click
-  notice({ kind: "done", key: n.key, title: stNodeTitle(n), text: L("做完了 · 点一下查看", "Done · click to see it"), onClick: () => { stFocus(n.id); stShow(n.id); } });
+  stRecordCompletion(n.key, n.completedAt);
+  notice({ kind: "done", key: n.key, stage: true, startedAt: n.runAt, at: n.completedAt, title: stNodeTitle(n), text: L("做完了 · 点一下查看", "Done · click to see it"), onClick: () => stOpenCompleted(n.key).catch(err => { toast(err.message); return false; }) });
 }
 function stStat() {                                  // page id and conversation key → { run } or { num }
   const out = new Map();
@@ -89,22 +176,31 @@ window.stTalkOrder = stTalkOrder;
 const stLastAsk = (n) => { try { const ms = n.el?.querySelector("iframe")?.contentDocument?.querySelectorAll("#cdlgIn .cmsg.me"); const x = ms?.[ms.length - 1]; return x ? (x.querySelector(".md, .body, .text, .ct")?.innerText || x.innerText || "").trim() : ""; } catch { return ""; } };   // the last thing you asked there
 const stDraft = (n) => { try { return (n.el?.querySelector("iframe")?.contentDocument?.querySelector("#chatText")?.value || "").trim(); } catch { return ""; } };   // typed, not sent yet
 const stDur = (ms) => { const t = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(t / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}` : `${m}:${String(t % 60).padStart(2, "0")}`; };
-setInterval(() => { if (S.stageMotion || S.stageDormant) return;
+setInterval(() => { if (S.stageMotion || S.stageDormant || globalThis.liveInputDelay?.()) return;
   document.querySelectorAll("[data-runat]").forEach((e) => { e.textContent = stDur(Date.now() - Number(e.dataset.runat)); });
 }, 1000);   // how long a page has been answering
 setInterval(() => {
   let changed = !!ST.statusPaintPending, sent = !!ST.statusInputsPending;
   const wins = stWins();
-  if (!wins.length) return;
+  if (!wins.length) {
+    if (ST.liveMapPending && S.view === "stage" && !document.hidden && !globalThis.liveInputDelay?.()) { stMap(); ST.liveMapPending = false; }
+    return;
+  }
   // A map click/pan can leave DOM focus in the previous iframe. Status polling
   // must never turn that stale browser focus back into a navigation command.
   for (const n of wins) if (n.done && !n.run && stSeen(n)) { delete n.done; changed = true; window.stSaw?.(n.key); }   // finished, and now in front of you: its number goes (and the manager may archive it: app-recycle.js)
   for (const n of wins) { if (n.pad || n.memo || n.knowledge || n.file) continue; const b = stBusy(n);
+    const started = ST.tasksByChat?.get(unifiedFeedKey(n.key))?.[0]?.at;
+    if (b && n.run && started && started !== n.runAt) { n.runAt = started; changed = true; }
     if (b === !!n.run) continue; changed = true; n.run = b;
-    if (b) { delete n.done; n.runAt = ST.liveByKey?.get(n.key)?.started * 1000 || Date.now(); sent = true; } else { n.completedAt = ST.liveByKey?.get(n.key)?.finished * 1000 || Date.now(); if (!stSeen(n)) { n.done = n.completedAt; stDoneNotice(n); } else window.stSaw?.(n.key); } }
+    if (b) { delete n.done; n.runAt = started || ST.liveByKey?.get(n.key)?.started * 1000 || Date.now(); sent = true; } else { const result = ST.liveByKey?.get(n.key);
+      n.completionFailed = result?.ok === false || n.dispatchState === 'error';
+      n.completedAt = result?.finished * 1000 || Date.now(); if (!stSeen(n)) n.done = n.completedAt; else window.stSaw?.(n.key);
+      // Backend completions, including short runs between ticks, are delivered by petPoll.
+      if (!result?.finished && !n.completionFailed) stDoneNotice(n); } }
   // Keep completion tracking alive during a gesture, but merge its layout and
   // cross-frame draft reads into the next idle status tick.
-  if (S.stageMotion || S.view !== "stage" || document.hidden) { ST.statusPaintPending = changed; ST.statusInputsPending = sent; return; }
+  if (S.stageMotion || S.view !== "stage" || document.hidden || globalThis.liveInputDelay?.()) { ST.statusPaintPending = changed; ST.statusInputsPending = sent; return; }
   ST.statusPaintPending = ST.statusInputsPending = false;
   const sig = wins.map((n) => (n.pad || n.memo || n.knowledge || n.file ? "" : stDraft(n))).join("\u0001");
   const typed = sig !== ST.draftSig; ST.draftSig = sig;
@@ -115,6 +211,99 @@ setInterval(() => {
 }, 800);
 
 /* ------------------------------------------------ the page */
+function stCanonicalChatKey(key) { return key && typeof unifiedFeedKey === "function" ? unifiedFeedKey(key) : key; }
+function stNormalizeStageNodes(nodes, focusId) {
+  const remap = new Map();
+  if (!Array.isArray(nodes) || !nodes.length) return { changed: false, remap };
+  let changed = false;
+  const wasCanonical = new WeakMap();
+  for (const n of nodes) {
+    if (!n || typeof n !== "object") continue;
+    if (n.key && (n.type === "win" || n.type === "conv")) {
+      const canonical = stCanonicalChatKey(n.key);
+      wasCanonical.set(n, n.key === canonical);
+      if (canonical !== n.key) { n.key = canonical; changed = true; }
+      if (typeof isQaFeed === "function" && isQaFeed(n.key) && "title" in n) { delete n.title; changed = true; }
+    }
+    if (n.from) {
+      const canonical = stCanonicalChatKey(n.from);
+      if (canonical !== n.from) { n.from = canonical; changed = true; }
+    }
+    if (n.branchFrom) {
+      const canonical = stCanonicalChatKey(n.branchFrom);
+      if (canonical !== n.branchFrom) { n.branchFrom = canonical; changed = true; }
+    }
+  }
+  const byKey = new Map();
+  for (const n of nodes) {
+    if (n?.type !== "win" || n.file || n.pad || n.memo || n.knowledge || !n.key) continue;
+    let list = byKey.get(n.key);
+    if (!list) { list = []; byKey.set(n.key, list); }
+    list.push(n);
+  }
+  const score = (w) => [
+    (!w.mini && !w.small) ? 1 : 0,
+    w.screenPin ? 1 : 0,
+    w.id === focusId ? 1 : 0,
+    Math.max(Number(w.lastUsedAt) || 0, Number(w.openedAt) || 0),
+    wasCanonical.get(w) ? 1 : 0,
+  ];
+  const better = (a, b) => {
+    const sa = score(a), sb = score(b);
+    for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) return sb[i] - sa[i];
+    return 0;
+  };
+  for (const list of byKey.values()) {
+    if (list.length < 2) continue;
+    const sorted = [...list].sort(better);
+    const keep = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      const drop = sorted[i];
+      remap.set(drop.id, keep.id);
+      if (drop.prog?.draft && !keep.prog?.draft) keep.prog = { ...(keep.prog || {}), draft: drop.prog.draft };
+      if (Array.isArray(drop.kids) && drop.kids.length) {
+        const merged = new Set(Array.isArray(keep.kids) ? keep.kids : []);
+        for (const kid of drop.kids) if (kid && kid !== keep.id && kid !== drop.id) merged.add(kid);
+        keep.kids = [...merged];
+      }
+    }
+  }
+  const dropCards = new Set(), seenCards = new Set();
+  for (const n of nodes) {
+    if (n?.type !== "conv" || !n.key) continue;
+    if (byKey.has(n.key) || seenCards.has(n.key)) dropCards.add(n);
+    else seenCards.add(n.key);
+  }
+  if (remap.size || dropCards.size) {
+    changed = true;
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i];
+      if ((n?.type === "win" && remap.has(n.id)) || dropCards.has(n)) nodes.splice(i, 1);
+    }
+    for (const n of nodes) {
+      if (!n || typeof n !== "object") continue;
+      if (n.par && remap.has(n.par)) {
+        const nextPar = remap.get(n.par);
+        if (nextPar === n.id) delete n.par; else n.par = nextPar;
+      }
+      if (n.win && remap.has(n.win)) n.win = remap.get(n.win);
+      if (n.managerBeside && remap.has(n.managerBeside)) n.managerBeside = remap.get(n.managerBeside);
+      if (Array.isArray(n.kids)) {
+        const nextKids = [];
+        for (const id of n.kids) {
+          const mapped = remap.get(id) || id;
+          if (mapped && mapped !== n.id && !nextKids.includes(mapped)) nextKids.push(mapped);
+        }
+        n.kids = nextKids;
+      }
+      if (n.sel && remap.has(n.sel)) {
+        const nextSel = remap.get(n.sel);
+        if (nextSel === n.id) delete n.sel; else n.sel = nextSel;
+      }
+    }
+  }
+  return { changed, remap };
+}
 function showStage() {
   document.title = "PGA";
   const v = $("#vStage");
@@ -122,14 +311,24 @@ function showStage() {
   if (!v.dataset.ready) {
     v.dataset.ready = "1";
     v.innerHTML = `<div class="stground"></div><div class="stdockdrag" aria-hidden="true"></div><div class="stcornerdrag" title="${L('拖动窗口', 'Drag window')}"></div><div class="stbar card" id="stbar"></div>
+      <details class="card st-screen-previews" id="stScreenPreviews" open hidden><summary>${L("操作画面", "Screen previews")}</summary><div class="st-screen-groups"></div></details>
       <div class="starena" id="starena" tabindex="-1"><svg class="stwires" id="stwires"></svg><div id="stnodes"></div><div id="stbars"></div></div>`;
     let saved = null; try { saved = JSON.parse(localStorage.getItem("pga_st4") || "null"); } catch {}
     if (saved?.nodes?.length) ST.nodes = saved.nodes; else stDefault();
+    const normalized = stNormalizeStageNodes(ST.nodes, ST.focus);
     ST.ws = saved?.ws || {}; ST.spaceRight = 0;   // blank pulled past either end is not kept across reloads
-    if (saved && saved.v !== 5) for (const w of ST.nodes) if (w.type === "win") { delete w.bw; delete w.pre; }   // narrowed by the old fit-the-screen rule: natural again
+    ST.timeManualOrder = !!saved?.timeManualOrder;
+    if (saved && (saved.v < 5 || saved.v == null)) for (const w of ST.nodes) if (w.type === "win") { delete w.bw; delete w.pre; }   // narrowed by the old fit-the-screen rule: natural again
+    if (saved && saved.v !== 6) {
+      const width = stHalfWidth();
+      for (const w of ST.nodes) {
+        if (stConversationWindow(w) && !w.tidyCompact && !w.screenPin) w.bw = width;
+      }
+    }
     if (!ST.nodes.some((n) => n.pad) && store.get("pga_pad_off") !== "1") ST.nodes.push(stPadNode(-1));       // the plan page is a page here
     ST.focus = stWins()[0]?.id || null;
     if (typeof stPmInit === "function") stPmInit(saved);
+    if (normalized.changed || (saved && saved.v !== 6)) stSave();
     stBind(); new ResizeObserver(() => stRender()).observe($("#starena"));
   }
   stBar(); stRender(); stContexts();
@@ -148,10 +347,10 @@ function stDefault() {                            // one window, the latest conv
 const ST_FORKGAP = 4;                               // room for the wires between a page and its branches
 // ‹ at the left end of each window's title bar: back to the conversation before this one — the window it branched from,
 // else the conversation it grew from, else the one it showed before in this window
-function stPrev(n) {
+function stPrev(n, el = n.el) {
   const up = n.par && ST.nodes.find((x) => x.id === n.par && x.type === "win"); if (up) return { win: up.id, key: up.key };
   if (n.from && n.from !== n.key) return { key: n.from };
-  try { const C = document.querySelector(`.stnode[data-nid="${n.id}"] iframe`)?.contentWindow?.S;
+  try { const C = el?.querySelector("iframe[src]")?.contentWindow?.S;
     const k = C?.chatCtx?.[n.key]?.branch?.from || C?.chatBack?.at(-1); if (k && k !== n.key) return { key: k }; } catch {}
   return null;
 }
@@ -159,7 +358,7 @@ function stBackLook(e, n) {
   const head = e.querySelector(".stwh"); if (!head || n.pad || n.memo || n.knowledge || n.file) return;
   let b = head.querySelector('[data-stw="back"]');
   if (!b) { b = document.createElement("button"); b.className = "stb stwback"; b.dataset.stw = "back"; b.textContent = "‹"; head.prepend(b); }
-  const t = stPrev(n); b.hidden = !t;
+  const t = stPrev(n, e); b.hidden = !t;
   if (t) b.title = L("回到之前的对话", "Back to the conversation before") + (t.key ? `「${stTitle(t.key).slice(0, 40)}」` : "");
 }
 // Layout ownership is independent of the immutable fork/context origin.
@@ -333,7 +532,7 @@ function branchOptions(win = window, fallback = "auto") {
   const state = win.S || {}, key = state.chat || state.lineTarget || "";
   return { agent: win.document.querySelector('#chatAgent')?.value || state.chatAgent || fallback,
     model: win.document.querySelector('#chatModel')?.value || state.chatModel?.[key] || state.impData?.model || "",
-    effort: win.document.querySelector('#chatEffort')?.value || state.chatEffort?.[key] || "" };
+    effort: state.chatEffort?.[key] || "" };
 }
 async function stFork(n) {
   const cw = n.el?.querySelector('iframe')?.contentWindow;
@@ -343,14 +542,15 @@ async function stFork(n) {
 // then it turns to the branch in place (no reload) and shows. Neither page folds away to make room for the other.
 window.stBranchAt = async (n, from, upto) => {
   const cw = n.el?.querySelector("iframe")?.contentWindow, options = cw ? branchOptions(cw) : null;   // the branch starts on the agent, model and effort its source was using
+  const existing = cw?.S?.chatKids?.[from]?.find(k => String(k.upto) === String(upto))
+    || ST.nodes.find(w => w.branchFrom === from && String(w.branchPoint) === String(upto) && w.key);
+  if (existing?.key) return stOpen(existing.key, {win:n.id, continueRight:true});
   (ST.stageOpen ||= new Set()).add(n.id);
   const child = stOpen(null, { win: n.id, pending: true, branchFrom: from });
   ST.stageOpen.add(child.id); child.from = from;
   if (String(upto).startsWith("question:")) stShow(child.id, true);
   try {
     const r = await api(`/v1/users/${S.uid}/chats/branch`, {body:{from, upto, ...(options ? {options} : {})}});
-    const choice = r.replay?.options || options;
-    if (choice) store.set("pga_chat_choice:" + S.uid + ":" + r.key, JSON.stringify(choice));
     if (r.replay) sessionStorage.setItem(questionReplayKey(r.key), r.replay.text);
     Object.assign(child, { key: r.key, branchKey: r.key, branchPoint: r.upto ?? upto, title: r.title }); if (!child.title) delete child.title; stSave();
     stTurnTo(child, r.key);
@@ -365,9 +565,11 @@ window.stBranchAt = async (n, from, upto) => {
 // A page opened before its conversation existed turns to it in place: set while the page is still starting, its own start
 // loads it; once started, it is loaded now. The page shows when its conversation is there.
 function stTurnTo(n, key) {
-  const el = n.el, f = el?.querySelector("iframe"); if (!el || !f) return;
+  const el = n.el; if (!el) return;
+  const f = el.querySelector("iframe");
   const t = el.querySelector(".stwt"); if (t) t.textContent = stTitle(key);
   const shown = () => { if (n.key === key) el.classList.remove("stpending"); };
+  if (!f) { stFrame(n, el); shown(); return; }
   let tries = 0, set = false;
   const step = () => {
     if (!el.isConnected || n.key !== key) return;
@@ -514,6 +716,7 @@ const stGroupRaw = (w, depth = 0) => {
     const source = ST.nodes.find(n => n.key === w.knowledgeSource && !n.knowledge);
     if (source) return stGroupRaw(source, depth + 1);
   }
+  if (w?.key?.startsWith('chat:free-') && pjUnassigned(w.key)) return null;
   const ws = stWs(w);
   const up = w?.par && depth < 12 ? ST.nodes.find((x) => x.id === w.par) : null;          // a branch stands in its parent's group (it is drawn under it, so it cannot make a group of its own)
   if (up && up !== w) return stGroupRaw(up, depth + 1);
@@ -573,7 +776,14 @@ function stGroupHidden(w) {
   const id = stGroupOf(w)?.id;
   return !!(ST.groupFold?.[id] || (ST.groupSolo && id !== ST.groupSolo));
 }
-function stGroupToggle() { return; } // Temporarily disabled along with the category controls.
+function stGroupToggle(id, solo) {
+  if (!solo || (ST.groupSolo && ST.groupSolo !== id)) return;
+  const arena = $("#starena");
+  if (!ST.groupSolo) ST.beforeSoloScroll = arena?.scrollLeft || 0;
+  ST.groupSolo = ST.groupSolo === id ? null : id;
+  stRender();
+  if (arena) arena.scrollLeft = ST.groupSolo ? Math.max(0, (ST.span - arena.clientWidth) / 2) : ST.beforeSoloScroll || 0;
+}
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-stgroupfold], [data-stgroupsolo]'); if (!b) return;
   e.preventDefault(); e.stopImmediatePropagation(); stMapHideTip();
@@ -585,14 +795,14 @@ document.addEventListener('click', e => {
 function stGroupGather() {
   if (ST.drag || ST.pan || ST.rz || ST.branchResize) return false;
   if (ST.pinRestoring) return false;
-  if (ST.mapMode === "time") return stTimeSort();
+  if (ST.mapMode === "time") return ST.timeManualOrder ? false : stTimeSort();
   const ws = stWins(), first = new Map(), at = new Map();
   // Where a category stands is where its first page stands; a branch (made with order 0, it stands by its page anyway) does not pull it forward.
   ws.forEach((w, i) => { const g = stGroupOf(w)?.id || w.id; if (!w.par && !(w.managerProject && w.screenPin) && !first.has(g)) first.set(g, i); });
   ws.forEach((w, i) => at.set(w, first.get(stGroupOf(w)?.id || w.id) ?? i));
   let moved = false;
   // Pin the manager first within its category; preserve the order of ordinary conversations.
-  stManagerBesideOrder(ws.map((w, i) => ({ w, i })).sort((a, b) => at.get(a.w) - at.get(b.w) || Number(!!b.w.managerProject) - Number(!!a.w.managerProject) || a.i - b.i).map(({w}) => w), ws).forEach((w, k) => { if (w.ord !== k) { w.ord = k; moved = true; } if (w.overviewOrder != null && w.overviewOrder !== k) { w.overviewOrder = k; moved = true; } });
+  stManagerBesideOrder(ws.map((w, i) => ({ w, i })).sort((a, b) => at.get(a.w) - at.get(b.w) || Number(!!b.w.managerProject && !b.w.manualDockPosition) - Number(!!a.w.managerProject && !a.w.manualDockPosition) || a.i - b.i).map(({w}) => w), ws).forEach((w, k) => { if (w.ord !== k) { w.ord = k; moved = true; } if (w.overviewOrder != null && w.overviewOrder !== k) { w.overviewOrder = k; moved = true; } });
   return moved;
 }
 function stTimeSort() {                              // Every page follows its own exchange time, independent of category or parent.
@@ -604,19 +814,18 @@ function stTimeSort() {                              // Every page follows its o
 }
 // Explicitly opened managers follow their source in both category and time order.
 function stManagerBesideOrder(wins, original = wins) {
-  const pinned = original.find(w => w.managerProject && w.screenPin);
-  const slot = original.indexOf(pinned);
-  for (const manager of wins.filter(w => w.managerProject && w.managerBeside && w !== pinned)) {
+  const pinned = original.map((w, slot) => ((w.managerProject && w.screenPin)
+    || (ST.mapMode !== 'time' && w.key?.startsWith('chat:free-') && !stGroupOf(w))) ? {w, slot} : null).filter(Boolean);
+  const pinnedSet = new Set(pinned.map(p => p.w));
+  for (const manager of wins.filter(w => w.managerProject && w.managerBeside && !pinnedSet.has(w))) {
     const source = wins.find(w => w.id === manager.managerBeside && w !== manager && !w.managerProject);
     if (!source || stGroupOf(source)?.id !== stGroupOf(manager)?.id) { delete manager.managerBeside; continue; }
     wins.splice(wins.indexOf(manager), 1);
     wins.splice(wins.indexOf(source), 0, manager);
   }
-  if (pinned) {
-    wins.splice(wins.indexOf(pinned), 1);
-    wins.splice(slot, 0, pinned);
-  }
-  return wins;
+  const ordered = wins.filter(w => !pinnedSet.has(w));
+  for (const {w, slot} of pinned) ordered.splice(slot, 0, w);
+  return ordered;
 }
 function stWsLook(e, n) {                           // a page's head in its workspace's colour
   const w = stWs(n), b = e.querySelector('[data-stw="ws"]');
@@ -636,7 +845,7 @@ function stWsLook(e, n) {                           // a page's head in its work
 const ST_MINW = 300, ST_FIT = 560;                  // the least a page gets from an edge or a squeeze; the least it gives to fit the screen
 const stDock = (n) => ["world", "self"].includes(n.type) && n.fx == null;    // world and self knowledge live in the 所有对话 panel
 function stPanel() {                                // history and tools live in an on-demand settings panel
-  if (!ST.lp) { try { ST.lp = JSON.parse(localStorage.getItem("pga_st_lp") || "null"); } catch {} ST.lp = ST.lp || {}; ST.listOpen = false; ST.lp.open = false; }
+  if (!ST.lp) { try { ST.lp = JSON.parse(localStorage.getItem("pga_st_lp") || "null"); } catch {} ST.lp = ST.lp || {}; }
   return ST.lp;
 }
 // Attach document units after their source's visible column, before any deeper branches.
@@ -675,7 +884,7 @@ function stLayout() {
   const shelf = ST.nodes.filter((n) => n.type !== "win" && !n.win && !n.rail && !stDock(n));
   const units = [];                                 // 所有对话 is a sidebar outside the stage: the stage itself moves over for it
   if (shelf.length) units.push({ kind: "shelf", nodes: shelf, w: ST_CW, open: true });
-  for (const w of wins) { const col = ST.nodes.filter((n) => n.win === w.id && !n.rail && !stDock(n)); units.push({ kind: "col", win: w, nodes: col, w: ST_CW, open: true, hide: !col.length }); units.push({ kind: "win", win: w, w: Math.max(ST_MINW, w.bw || ST_MINW), open: true, flex: !w.bw && !w.big });
+  for (const w of wins) { const col = ST.nodes.filter((n) => n.win === w.id && !n.rail && !stDock(n)); units.push({ kind: "col", win: w, nodes: col, w: ST_CW, open: true, hide: !col.length }); units.push({ kind: "win", win: w, w: Math.max(w.tidyMarked || w.tidyDocument ? 1 : ST_MINW, w.bw || ST_MINW), open: true, flex: !w.bw && !w.big });
     for (let p = w, kids = byTime ? [] : stKids(w).filter(k => !k.screenPin && !k.tidyLinear); kids.length && !p.kidsCollapsed; p = kids.find((k) => k.id === p.sel) || kids[0], kids = stKids(p).filter(k => !k.screenPin && !k.tidyLinear))   // its branches, one above another; then the branches of the one you chose
       units.push(...stBranchUnits(p, kids)); }
   if (!byTime && !all.some(n => n.overviewOrder != null)) stKnowledgeUnits(units);
@@ -698,7 +907,7 @@ function stLayout() {
   for (const u of units) if (folded.has(byTime || u.win?.tidyLinear ? u.win?.id : stRootOf(u.win || u.par)?.id)) { if (u.kind === "win") { u.line = true; u.flex = false; } else u.hide = true; }
   for (let i = 0; i < units.length; i++) { const u = units[i]; if (byTime || !u.line || u.hide) continue;   // A run of folded pages: one unit of thin lines.
     let j = i + 1; const wins = [u.win]; for (; j < units.length; j++) { const v = units[j]; if (v.hide) continue; if (!v.line || (stGroupOf(v.win)?.id || "") !== (stGroupOf(u.win)?.id || "")) break; wins.push(v.win); v.hide = true; v.merged = true; }
-    units[i] = { kind: "lines", wins, w: wins.length * ST_LINE + (wins.length - 1) * 4, open: true }; }
+    units[i] = { kind: "lines", wins, w: wins.length * ST_LINE + (wins.length - 1) * (ST.groupSolo ? 0 : 4), open: true }; }
   // A manually collapsed window occupies its line, not an invisible full-width frame.
   for (const u of units) {
     if (u.kind === "win" && u.win.small) { u.w = ST_LINE; u.flex = false; }
@@ -719,13 +928,29 @@ function stLayout() {
     const g = stGroupOf(c.wins[0]); ST.catShut.add(id);
     c.units.forEach((u, i) => { if (i) { u.hide = true; u.merged = true; } else { const k = units.indexOf(u); if (u.kind === "win") { u.hide = true; units.splice(k + 1, 0, { kind: "cat", g, wins: c.wins, w: ST_CATW, open: true }); } else units[k] = { kind: "cat", g, wins: c.wins, w: ST_CATW, open: true }; } }); }
   if (!byTime && all.some(w => w.tidyLinear) && typeof stTidyUnits === 'function') stTidyUnits(units);
+  // Group and time sorting can separate a reopened page from the exact source column.
+  for (const w of all.filter(w => w.continueBeside)) {
+    const unit = units.find(u => u.kind === 'win' && u.win === w);
+    const source = units.find(u => u.kind === 'win' && u.win.id === w.continueBeside ||
+      u.kind === 'stack' && u.wins.some(k => k.id === w.continueBeside));
+    if (unit && source && unit !== source) {
+      units.splice(units.indexOf(unit), 1);
+      units.splice(units.indexOf(source) + 1, 0, unit);
+    }
+  }
   // Nothing is squeezed or folded to fit the screen: a page keeps its width, and what does not fit runs on to the right —
   // the stage scrolls sideways. A page you did not size starts at ST_WW (never wider than the screen); while the row is
   // a little too wide those pages give, down to ST_FIT, and while there is room to spare they share it.
-  const colOpen = (w) => units.some((c) => c.kind === "col" && c.win === w && !c.hide && c.open);
-  const preOf = (u) => u.managerBefore ? 0 : (u.kind === "stack" ? u.par.tidyCompact ? 0 : Math.min(u.par.branchGap ?? ST_FORKGAP, ST_FORKGAP) : u.kind === "col" || (u.kind === "win" && !colOpen(u.win)) ? u.win.pre || 0 : 0);
-  const gapAfter = u => (u.win?.tidyCompact || u.par?.tidyCompact || u.wins?.every(w => w.tidyCompact)) ? 8 : u.managerNext ? 6 : ST_GAP;
-  const width = () => { let t = 0, lastGap = 0, run = false; for (const u of units) { if (u.hide) continue; if (u.open) { lastGap = gapAfter(u); t += preOf(u) + u.w + lastGap; run = false; } else if (!run) { lastGap = ST_GAP; t += ST_TAB + lastGap; run = true; } } return t - lastGap; };
+  const compact = !!ST.groupSolo;
+  const width = () => {
+    let total = 0, run = false;
+    for (const u of units) {
+      if (u.hide) continue;
+      if (u.open || !run) total += (u.open ? u.w : ST_TAB) + ST_GAP;
+      run = !u.open;
+    }
+    return Math.max(0, total - ST_GAP);
+  };
   const room = Math.max(1, A.w - 2 * ST_PADX);
   for (const u of units) if (u.kind === "win" || u.kind === "stack") u.w = Math.min(u.w, room);
   // Exact requested width, including when restoring a wider window to the default size.
@@ -736,24 +961,25 @@ function stLayout() {
   const flex = units.filter((u) => u.kind === "win" && u.open && !u.hide && u.flex);
   for (const u of flex) u.w = Math.min(room, Math.max(ST_MINW, Math.min(ST_WW, room)));
   if (flex.length && width() > room) { const cut = (width() - room) / flex.length; for (const u of flex) u.w = Math.max(Math.min(u.w, ST_FIT), u.w - cut); }
-  if (flex.length && width() < room) { const add = (room - width()) / flex.length; for (const u of flex) u.w += add; }
+  if (!compact && flex.length && width() < room) { const add = (room - width()) / flex.length; for (const u of flex) u.w += add; }
   // Give zoomed document windows some extra viewport space after normal stage sizing.
   for (const u of units) {
     if (u.hide || !u.open || (u.kind !== 'win' && u.kind !== 'stack')) continue;
     const pages = u.wins || [u.win];
-    const zoom = Math.max(1, ...pages.map(n => n.small ? 1 : n.el?.pdfReaderZoom || 1));
+    const zoom = Math.max(1, ...pages.map(n => n.small || n.tidyDocument ? 1 : n.el?.pdfReaderZoom || 1));
     if (zoom <= 1) continue;
     u.pdfBaseWidth = u.w;
     u.w = Math.min(room, Math.round(u.w * (1 + Math.min(.35, (zoom - 1) / 2))));
   }
-  const free = Math.max(0, room - width()), off = ST.shift == null ? free / 2 : Math.max(0, Math.min(free, ST.shift));   // centred, unless an edge you pulled holds it
-  const edgeSpace = Math.ceil((typeof innerWidth === "number" ? innerWidth : A.w) / 2);
+  const free = Math.max(0, room - width()), off = compact || ST.shift == null ? free / 2 : Math.max(0, Math.min(free, ST.shift));   // centred, unless an edge you pulled holds it
+  const lead = compact ? 0 : ST.sortLead || 0;
+  const edgeSpace = Math.ceil((compact || typeof innerWidth !== "number" ? A.w : innerWidth) / 2);
   ST.edgeSpace = edgeSpace;
-  let x = ST_PADX + edgeSpace + off + (ST.sortLead || 0);
+  let x = ST_PADX + edgeSpace + off + lead;
   let run = null;
-  for (const u of units) { if (u.hide) continue; if (u.open) { x += preOf(u); u.x = x; x += u.w + gapAfter(u); run = null; continue; }
+  for (const u of units) { if (u.hide) continue; if (u.open) { u.x = x; x += u.w + ST_GAP; run = null; continue; }
     if (!run) { run = { x, tabs: [] }; x += ST_TAB + ST_GAP; } u.x = run.x; u.run = run; }
-  ST.span = ST_PADX * 2 + edgeSpace * 2 + off + width() + (ST.sortLead || 0);             // how far the row reaches: the stage scrolls to it
+  ST.span = ST_PADX * 2 + edgeSpace * 2 + (compact ? free : off) + width() + lead;             // how far the row reaches: the stage scrolls to it
   return { units, A, off };
 }
 
@@ -767,31 +993,13 @@ function stWinHtml(n) {
       <button class="stb stwsb" data-stw="ws">●</button><button class="stb" data-stw="min" title="${L("缩成小页面", "Make it a small page")}">–</button><button class="stb" data-stw="max" title="${L("最大化（Esc 还原）", "Maximise (Esc restores)")}">▢</button><button class="stb" data-stw="close" title="${L("关掉计划页（可从台面 ⋯ → 添加节点恢复）", "Close the plan page page (restore it from More tools → Add node)")}">×</button></div>
     <div class="stpadbox"></div></div>`;
   return `<div class="stwin">${["e", "w", "n", "s", "ne", "nw", "se", "sw"].map((d) => `<i class="rz rz-${d}" data-rz="${d}" title="${L("拖动改大小，双击还原", "Drag to resize, double-click to reset")}"></i>`).join("")}
-    <div class="stwh" data-stfocus="${n.id}"><b class="stwt">${esc(stNodeTitle(n))}</b>${n.agent ? `<span class="stkidag">${esc(typeof agentLabel === "function" ? agentLabel(n.agent) : n.agent)}</span>` : ""}<em class="stctxn" data-stctxn="${n.id}"></em><span class="grow"></span>
-      <details class="chat-action-menu st-window-menu"><summary class="stb" title="${L('窗口工具：分屏、知识汇总、工作区', 'Window tools: split, knowledge, workspace')}">⋯</summary><div class="chat-action-panel">      <button class="stb" data-stw="fork" title="${L("Branch：同一窗口内双 Agent 分屏", "Branch: two agents in this window")}">${L('双 Agent 分屏', 'Split with two agents')}</button><button class="stb ${n.captureKnowledge ? "on" : ""}" data-stw="knowledge" aria-pressed="${!!n.captureKnowledge}" title="${L("知识汇总：开启后发送时打开实时文档并保存文件", "Knowledge: save a live document with each message")}">${L('自动知识汇总', 'Capture knowledge')}</button><button class="stb stwsb" data-stw="ws">${L('工作区…', 'Workspace…')}</button></div></details><button class="stb ${n.side === false ? "" : "on"}" data-stw="side" title="${L("右侧栏：环境、上下文、世界树", "Side panel: environment, context, world tree")}">◧</button><button class="stb" data-stw="min" title="${L("缩成小页面", "Make it a small page")}">–</button><button class="stb" data-stw="max" title="${L("最大化（Esc 还原）", "Maximise (Esc restores)")}">▢</button><button class="stb" data-stw="close" title="${L("关掉这个窗口（对话还在）", "Close the window (the conversation stays)")}">×</button></div>
-    <button type="button" class="stmanager-global" data-stw="global" aria-controls="stlist" aria-expanded="${!!ST.listOpen}" aria-label="${L('全局历史与设置', 'Global history and settings')}" title="${L('全局历史与设置', 'Global history and settings')}" ${n.managerProject || n.key?.startsWith('chat:pm-') ? '' : 'hidden'}><span aria-hidden="true">▸</span></button>
+    <div class="stwh" data-stfocus="${n.id}"><span class="st-chat-mark"></span><b class="stwt">${esc(stNodeTitle(n))}</b>${n.agent ? `<span class="stkidag">${esc(typeof agentLabel === "function" ? agentLabel(n.agent) : n.agent)}</span>` : ""}<span class="st-run-clocks" hidden></span><em class="stctxn" data-stctxn="${n.id}"></em><span class="grow"></span>
+      ${n.key && !n.managerProject ? `<button type="button" class="stb" data-stw="project" title="${L('指派分类','Assign category')} (Ctrl/⌘ + Shift + L)">${L('分类','Category')}</button>` : ''}<details class="chat-action-menu st-window-menu"><summary class="stb" title="${L('窗口工具：分屏、知识汇总、工作区', 'Window tools: split, knowledge, workspace')}">⋯</summary><div class="chat-action-panel">      <button class="stb" data-stw="fork" title="${L("Branch：同一窗口内双 Agent 分屏", "Branch: two agents in this window")}">${L('双 Agent 分屏', 'Split with two agents')}</button><button class="stb ${n.captureKnowledge ? "on" : ""}" data-stw="knowledge" aria-pressed="${!!n.captureKnowledge}" title="${L("知识汇总：开启后发送时打开实时文档并保存文件", "Knowledge: save a live document with each message")}">${L('自动知识汇总', 'Capture knowledge')}</button><button class="stb stwsb" data-stw="ws">${L('工作区…', 'Workspace…')}</button></div></details>${n.managerProject || n.key?.startsWith('chat:pm-') ? '' : `<button class="stb ${n.side === false ? "" : "on"}" data-stw="side" title="${L("右侧栏：环境、上下文、世界树", "Side panel: environment, context, world tree")}">◧</button>`}<button class="stb" data-stw="min" title="${L("缩成小页面", "Make it a small page")}">–</button><button class="stb" data-stw="max" title="${L("最大化（Esc 还原）", "Maximise (Esc restores)")}">▢</button><button class="stb" data-stw="close" title="${L("关掉这个窗口（对话还在）", "Close the window (the conversation stays)")}">×</button></div>
+    <button type="button" class="stmanager-global" data-stw="global" aria-controls="clist" aria-expanded="${conversationSidebar.stageOpen}" aria-label="${L('所有会话', 'All chats')}" title="${L('所有会话', 'All chats')}" ${n.managerProject || n.key?.startsWith('chat:pm-') ? '' : 'hidden'}><span aria-hidden="true">▸</span></button>
     <button type="button" class="stmanager-entry" data-stw="manager" aria-label="${L('将管理员移到紧贴左侧', 'Move the manager immediately to the left')}" title="${L('管理员 · 移到紧贴左侧', 'Manager · move beside this conversation')}" ${n.managerProject || n.key?.startsWith('chat:pm-') ? 'hidden' : ''}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16m-4-5-2-3 2-3"/></svg><span>${L('管理员', 'Manager')}</span></button>
-    <iframe title="conversation"></iframe><div class="stloading" role="status" aria-live="polite" hidden>
+    <div class="stloading" role="status" aria-live="polite" hidden>
       <div class="stloading-body"><div class="stloading-status"><i aria-hidden="true"></i><span></span></div>
-      <svg class="stloading-cat" viewBox="0 0 180 142" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
-  <ellipse cx="87" cy="112" rx="44" ry="4" fill="currentColor" opacity=".08"/>
-  <g stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
-    <path class="cat-tail" d="M111 103c29 9 44-5 39-19-3-9-14-9-17-2"/>
-    <path d="M63 69c-11 15-12 28-6 36 8 10 53 10 60 0 5-8 0-27-10-37" fill="currentColor" fill-opacity=".08"/>
-    <path d="M60 49 58 24 77 34c7-2 15-2 22 0l20-10-3 27c6 11 2 25-10 30-11 5-34 5-44-2-10-7-11-20-2-30Z" fill="currentColor" fill-opacity=".12"/>
-    <path d="m64 34 8 5m36 0 6-5" opacity=".5"/>
-    <g class="cat-eyes"><path d="M71 54v4m31-4v4" stroke-width="4"/></g>
-    <path d="m84 62 3 2 3-2m-3 2v3m0 0c-2 4-6 3-7 1m7-1c2 4 6 3 7 1" stroke-width="1.8"/>
-    <path d="m61 63-12-2m13 7-11 2m61-7 12-2m-13 7 11 2" stroke-width="1.5" opacity=".6"/>
-    <path d="M73 88v16m26-16v16m-33 3c0-6 14-6 14 0m14 0c0-6 14-6 14 0"/>
-    <path d="m82 37 1 5m9-5-1 5" opacity=".5"/>
-  </g>
-  <g fill="currentColor">
-    <g class="cat-print cat-print-1" transform="translate(62 130)"><ellipse rx="3.5" ry="2.7"/><circle cx="-4" cy="-4" r="1.5"/><circle cx="0" cy="-5.5" r="1.5"/><circle cx="4" cy="-4" r="1.5"/></g>
-    <g class="cat-print cat-print-2" transform="translate(87 130)"><ellipse rx="3.5" ry="2.7"/><circle cx="-4" cy="-4" r="1.5"/><circle cx="0" cy="-5.5" r="1.5"/><circle cx="4" cy="-4" r="1.5"/></g>
-    <g class="cat-print cat-print-3" transform="translate(112 130)"><ellipse rx="3.5" ry="2.7"/><circle cx="-4" cy="-4" r="1.5"/><circle cx="0" cy="-5.5" r="1.5"/><circle cx="4" cy="-4" r="1.5"/></g>
-  </g>
-</svg>
+      <img class="stloading-cat" src="/icons/thinking-witch.webp?v=cutout-2" alt="">
       <button class="sm ghost" data-stw="retry" hidden>${L("重试", "Retry")}</button></div></div></div>${ST_PINS.map((p, i) => `<i class="stin" style="top:${(i * 2 + 1) / 6 * 100}%" data-pin="${i}" title="${L("拉一根线到别的窗口或卡片", "Pull a wire to another window or card")}"></i><i class="stout" style="top:${(i * 2 + 1) / 6 * 100}%" data-pin="${i}" title="${L(...ST_OUTS[i])}"></i>`).join("")}`;
 }
 function stCardHtml(n) {
@@ -834,7 +1042,7 @@ function stLimitPages(limit = 99) {
   if (!gone.size) return changed;
   for (const w of pages) if (gone.has(w.id)) {
     if (stRememberPage(w) === false) { gone.delete(w.id); continue; }
-    const frame = w.el?.querySelector('iframe');
+    const frame = w.el?.querySelector('iframe') || w.el?.querySelector('.stloading');
     if (frame) { clearTimeout(frame._pgaWatch); if (typeof stFrame === 'function') stFrame.pending?.delete(frame); }
     if (typeof window !== 'undefined') window.pgCancelRestore?.(w);
     if (w.managerProject) (ST.pmTried ||= new Set()).add(w.managerProject);
@@ -900,6 +1108,27 @@ function stKeepAnchor(anchor) {
 }
 
 const ST_AUTO_MARKS = 5;
+let stMarkSeq = 0;
+function stMarkTimestamp() {
+  const now = Date.now();
+  stMarkSeq = now > stMarkSeq ? now : stMarkSeq + 1;
+  return stMarkSeq;
+}
+function stAllocateMarkSlot() {
+  for (let number = 1; number <= ST_AUTO_MARKS; number++) {
+    if (!ST.positionMarks[number]) return { digit: String(number), evicted: null };
+  }
+  let oldest = null;
+  for (let number = 1; number <= ST_AUTO_MARKS; number++) {
+    const mark = ST.positionMarks[number];
+    if (!mark) continue;
+    if (!oldest || (Number(mark.markedAt) || 0) < (Number(oldest.markedAt) || 0)) oldest = mark;
+  }
+  if (!oldest) return { digit: '1', evicted: null };
+  const digit = oldest.digit;
+  stDeleteMark(oldest, false);
+  return { digit, evicted: oldest };
+}
 // Marks span saved pages. Keep them per user, independently of a page's layout.
 function stReadPositionMarks(key) {
   try {
@@ -913,11 +1142,25 @@ function stLoadPositionMarks() {
   ST.markOwner = S.uid;
   ST.positionMarks = {};
   ST.markHistory = []; ST.markIndex = -1; ST.selectedMark = null;
-  for (const [digit, mark] of Object.entries(stReadPositionMarks(`pga:flags:${S.uid}`))) {
-    if (/^[1-9]\d*$/.test(digit) && mark?.digit === digit && typeof mark.id === 'string')
-      ST.positionMarks[digit] = mark;
+  const stored = stReadPositionMarks(`pga:flags:${S.uid}`);
+  ST.savedMarks = JSON.stringify(stored);
+  const seenMarkKeys = new Set();
+  for (const [digit, mark] of Object.entries(stored).sort(([a], [b]) => Number(a) - Number(b))) {
+    if (!/^[1-9]\d*$/.test(digit) || mark?.digit !== digit || typeof mark.id !== 'string') continue;
+    const normalizedKey = !mark.resource && mark.key && typeof unifiedFeedKey === 'function' ? unifiedFeedKey(mark.key) : mark.key;
+    if (!mark.resource && normalizedKey) {
+      if (seenMarkKeys.has(normalizedKey)) continue;
+      seenMarkKeys.add(normalizedKey);
+    }
+    let slot = Number(digit);
+    if (slot > ST_AUTO_MARKS) {
+      slot = 1;
+      while (ST.positionMarks[slot]) slot++;
+      if (slot > ST_AUTO_MARKS) break;
+    }
+    ST.positionMarks[slot] = { ...mark, ...(normalizedKey !== mark.key ? { key: normalizedKey } : {}), digit:String(slot) };
   }
-  ST.savedMarks = JSON.stringify(ST.positionMarks);
+  stSavePositionMarks();
 }
 function stSavePositionMarks() {
   if (!ST.markOwner || ST.markOwner !== S.uid) return;
@@ -936,6 +1179,7 @@ function stSavePositionMarks() {
     }
     localStorage.setItem(key, JSON.stringify(saved));
     ST.savedMarks = snapshot;
+    if (typeof conversationSidebar !== "undefined" && conversationSidebar.visible()) conversationSidebar.draw();
   } catch {}
 }
 function stMarkChat(n) {
@@ -950,8 +1194,10 @@ function stMarkNode(mark) {
       r.memo ? n.memo === r.memo : r.knowledge ? n.knowledge === r.knowledge : r.pad && n.pad);
     return matches(original) ? original : ST.nodes.find(matches);
   }
-  if (stMarkChat(original) && (!mark.key || original.key === mark.key)) return original;
-  return mark.key && ST.nodes.find(n => stMarkChat(n) && n.key === mark.key);
+  const norm = k => k && typeof unifiedFeedKey === 'function' ? unifiedFeedKey(k) : k;
+  const targetKey = norm(mark.key);
+  if (stMarkChat(original) && (!targetKey || norm(original.key) === targetKey)) return original;
+  return targetKey && ST.nodes.find(n => stMarkChat(n) && norm(n.key) === targetKey);
 }
 function stMarkAssignChatKey(n, key) {
   if (!key) return;
@@ -974,16 +1220,21 @@ function stMarkSlot(n) {
 function stMarkOrder(a, b) {
   return (a.page || '').localeCompare(b.page || '') || a.x - b.x || (a.y || 0) - (b.y || 0);
 }
-function stNumberAutoMarks(marks, targets) {
-  // Keep the shortcut for a closed or off-page chat until it has a live slot again.
-  const numberedHere = mark => mark.auto && targets.get(mark).slot;
-  const automatic = marks.filter(numberedHere).sort(stMarkOrder);
-  if (!automatic.length) return;
-  const fixed = new Set(marks.filter(mark => !numberedHere(mark)).map(mark => mark.digit));
-  let number = 1;
-  for (const mark of automatic) {
-    while (fixed.has(String(number))) number++;
-    const digit = String(number++);
+function stNumberAutoMarks(labels) {
+  // Keep other pages' shortcuts and compact automatic slots. Assign the resulting
+  // page-local digits in display order, including manual and legacy marks.
+  const local = labels.filter(({mark}) => mark.page === PG.cur);
+  const reserved = new Set(labels.filter(({mark}) => mark.page !== PG.cur || !mark.auto)
+    .map(({mark}) => Number(mark.digit)));
+  let next = 1;
+  const slots = local.map(({mark}) => {
+    if (!mark.auto) return {digit: Number(mark.digit), auto: false};
+    while (reserved.has(next)) next++;
+    return {digit: next++, auto: true};
+  }).sort((a, b) => a.digit - b.digit);
+  for (const [index, {mark}] of local.entries()) {
+    const digit = String(slots[index].digit);
+    mark.auto = slots[index].auto;
     if (mark.digit === digit) continue;
     if (ST.positionMarks[mark.digit] === mark) delete ST.positionMarks[mark.digit];
     mark.digit = digit; ST.positionMarks[digit] = mark;
@@ -1007,9 +1258,8 @@ function stVisitMark(mark, index) {
   ST.markHistory.splice(ST.markIndex + 1);
   ST.markHistory.push(mark); ST.markIndex = ST.markHistory.length - 1;
 }
-function stDeleteSelectedMark() {
-  const mark = ST.selectedMark;
-  if (!mark) return;
+function stDeleteMark(mark, redraw = true) {
+  if (!mark || ST.positionMarks[mark.digit] !== mark) return false;
   delete ST.positionMarks[mark.digit];
   stSavePositionMarks();
   // Keep a gap at the cursor so either direction still reaches its neighbour.
@@ -1018,13 +1268,147 @@ function stDeleteSelectedMark() {
   const current = ST.markHistory[ST.markIndex];
   ST.markHistory = [...back, current === mark ? null : current, ...forward];
   ST.markIndex = back.length;
-  stSelectMark(null); stMap();
+  if (ST.selectedMark === mark) stSelectMark(null);
+  if (redraw) stMap();
+  return true;
+}
+function stDeleteSelectedMark() {
+  if (ST.selectedMark) stDeleteMark(ST.selectedMark);
+}
+function stFindMark(target) {
+  if (!target || !ST.positionMarks) return null;
+  const marks = Object.values(ST.positionMarks);
+  if (target.type === 'win') {
+    const direct = marks.find(m => stMarkNode(m) === target);
+    if (direct) return direct;
+    if (target.managerProject) return marks.find(m => m.managerProject === target.managerProject) || null;
+    const norm = k => k && typeof unifiedFeedKey === 'function' ? unifiedFeedKey(k) : k;
+    if (target.key && stMarkChat(target)) return marks.find(m => !m.resource && norm(m.key) === norm(target.key)) || null;
+    return null;
+  }
+  const { kind, key, project, file } = target;
+  const norm = k => k && typeof unifiedFeedKey === 'function' ? unifiedFeedKey(k) : k;
+  if (kind === 'mgr') return marks.find(m => (project && m.managerProject === project) || (key && !m.resource && norm(m.key) === norm(key))) || null;
+  if (kind === 'conv') return marks.find(m => !m.resource && norm(m.key) === norm(key)) || null;
+  if (kind === 'file') {
+    const path = file?.path || key;
+    return marks.find(m => m.resource?.file && m.resource.file.path === path && (!file || !!m.resource.file.web === !!file.web)) || null;
+  }
+  if (kind === 'memo') return marks.find(m => m.resource?.memo === key) || null;
+  if (kind === 'knowledge') return marks.find(m => m.resource?.knowledge === key) || null;
+  if (kind === 'pad') return marks.find(m => m.resource?.pad) || null;
+  return null;
+}
+function stEnsureMark(target) {
+  if (!target) return { mark: null, created: false, full: false };
+  if (typeof stLoadPositionMarks === 'function') stLoadPositionMarks();
+  let n = target.type === 'win' ? target : null;
+  if (!n && ST.nodes) {
+    if (target.kind === 'mgr') {
+      n = ST.nodes.find(w => w.type === 'win' && ((target.project && w.managerProject === target.project) || (target.key && w.key === target.key)));
+    } else if (target.kind === 'conv' && target.key) {
+      const targetKey = typeof unifiedFeedKey === 'function' ? unifiedFeedKey(target.key) : target.key;
+      n = ST.nodes.find(w => stMarkChat(w) && (typeof unifiedFeedKey === 'function' ? unifiedFeedKey(w.key) : w.key) === targetKey);
+    } else if (target.kind === 'file' && (target.file?.path || target.key)) {
+      const p = target.file?.path || target.key;
+      n = ST.nodes.find(w => w.type === 'win' && w.file?.path === p && (target.file == null || !!w.file.web === !!target.file.web));
+    } else if (target.kind === 'memo' && target.key) {
+      n = ST.nodes.find(w => w.type === 'win' && w.memo === target.key);
+    } else if (target.kind === 'knowledge' && target.key) {
+      n = ST.nodes.find(w => w.type === 'win' && w.knowledge === target.key);
+    } else if (target.kind === 'pad') {
+      n = ST.nodes.find(w => w.type === 'win' && w.pad);
+    }
+  }
+  const existing = (n && stFindMark(n)) || stFindMark(target);
+  if (existing) return { mark: existing, created: false, full: false };
+  const { digit, evicted } = stAllocateMarkSlot();
+  const markedAt = stMarkTimestamp();
+  let mark;
+  if (n) {
+    const reading = stMarkChat(n) && typeof pgMarkReading === 'function' ? pgMarkReading(n) : null;
+    const slot = stMarkSlot(n), arena = $('#starena');
+    const offset = slot && arena ? slot.x - arena.scrollLeft : null;
+    const view = offset != null && offset < arena.clientWidth && offset + slot.w > 0 ? { offset } : {};
+    mark = {
+      ...view, page: PG.cur, id: n.id, key: n.key || null, title: stNodeTitle(n),
+      managerProject: n.managerProject, digit, auto: true, markedAt,
+      x: slot ? slot.x + slot.w / 2 : 0, y: slot?.y || 0,
+    };
+    if (reading) mark.reading = reading;
+    if (!stMarkChat(n)) {
+      const { file, memo, memoSource, planId, planProject, knowledge, knowledgeSource, pad, bw } = n;
+      mark.resource = { file, memo, memoSource, planId, planProject, knowledge, knowledgeSource, pad, bw };
+      mark.title = n.title || n.el?.querySelector('.stwt,.memot')?.textContent || mark.title;
+    }
+  } else {
+    mark = {
+      page: PG.cur, id: target.id || ('ref-' + (typeof stId === 'function' ? stId() : Math.random().toString(36).slice(2, 9))),
+      key: target.key || null, title: target.title || target.project || target.key || '',
+      managerProject: target.project || target.managerProject || undefined, digit, auto: true, markedAt, x: 0, y: 0,
+    };
+    if (target.kind === 'file') mark.resource = { file: target.file || { path: target.key, uid: S.uid, web: !!target.web } };
+    else if (target.kind === 'memo') mark.resource = { memo: target.key, bw: 440 };
+    else if (target.kind === 'knowledge') mark.resource = { knowledge: target.key, bw: 460 };
+    else if (target.kind === 'pad') mark.resource = { pad: true, bw: 320 };
+  }
+  ST.positionMarks[digit] = mark;
+  stSavePositionMarks();
+  stMap();
+  return { mark, created: true, full: false, evicted };
+}
+if (typeof window !== 'undefined') {
+  window.stFindMark = stFindMark;
+  window.stEnsureMark = stEnsureMark;
+  window.stDeleteMark = stDeleteMark;
+  window.stReturnToMark = stReturnToMark;
 }
 
 function stSelectedMarkChat(frame, target) {
   const id = (frame?.closest('.stnode') || target.closest?.('.stnode'))?.dataset.nid || ST.focus;
   const n = ST.nodes.find(w => w.id === id);
   return n?.type === 'win' ? n : null;
+}
+// Selection history belongs to the current saved stage and includes unmarked pages.
+function stRememberSelectedPage(id) {
+  const page = typeof PG !== 'undefined' ? PG.cur : null;
+  let h = ST.pageHistory;
+  if (!h || h.page !== page || h.uid !== S.uid)
+    h = ST.pageHistory = {page, uid:S.uid, entries:[], index:-1};
+  if (h.entries[h.index]?.id === id) return;
+  const n = ST.nodes.find(n => n.id === id && n.type === 'win');
+  if (!n) return;
+  h.entries.splice(h.index + 1);
+  h.entries.push({id, key:n.key});
+  if (h.entries.length > 150) h.entries.shift();
+  h.index = h.entries.length - 1;
+}
+async function stStepSelectedPage(step) {
+  stRememberSelectedPage(ST.focus);
+  const h = ST.pageHistory;
+  for (let i = h.index + step; i >= 0 && i < h.entries.length; i += step) {
+    const entry = h.entries[i];
+    const n = ST.nodes.find(n => n.id === entry.id && (!entry.key || n.key === entry.key));
+    if (!n) continue;
+    h.index = i;
+    if (n.managerParked) stPmActivate(n);
+    if (n.mini) { n.mini = false; stRender(); }
+    stMapNavigate(n.id);
+    return;
+  }
+  if (step > 0) {
+    let latest = stLatestCompletion();
+    try {
+      if (!latest?.key) {
+        const from = ST.focus;
+        stApplyLive(await liveSnap());
+        if (ST.pageHistory !== h || ST.focus !== from || S.view !== 'stage') return;
+        latest = stLatestCompletion();
+      }
+      if (!latest?.key) { toast(L('还没有已完成的对话', 'No completed conversations yet')); return; }
+      if (await stOpenCompleted(latest.key)) $('#starena')?.focus({preventScroll:true});
+    } catch (err) { toast(err.message); }
+  }
 }
 function stAdjacentMark(direction, frame, target) {
   const marks = Object.values(ST.positionMarks).filter(mark => mark.page === PG.cur).sort(stMarkOrder);
@@ -1042,6 +1426,7 @@ function stAdjacentMark(direction, frame, target) {
 }
 function stPositionMarkKey(e, frame) {
   const key = e.key, target = e.composedPath()[0], arrow = key.startsWith('Arrow');
+  if (/^[6-9]$/.test(key)) return;
   if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
       target.isContentEditable || target.closest?.('input, textarea, select, [role="textbox"], .monaco-editor, .cm-editor, [role="dialog"], dialog') ||
       ((key === ' ' || arrow) && target.closest?.('button, summary, a, video, audio, [role="menu"], [role="listbox"], [role="slider"], [role="tablist"]'))) {
@@ -1055,19 +1440,16 @@ function stPositionMarkKey(e, frame) {
     return;
   }
   if (S.view !== 'stage' && !ST.positionMarks[key]) return;
-  if (arrow && !Object.keys(ST.positionMarks).length) return;
+  if ((key === 'ArrowLeft' || key === 'ArrowRight') && !Object.keys(ST.positionMarks).length) return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.repeat || ST.returningToMark) return;
   clearTimeout(ST.pageClickTimer);
   if (key === 'ArrowUp' || key === 'ArrowDown') {
-    const step = key === 'ArrowUp' ? -1 : 1;
-    let index = ST.markIndex + step;
-    while (index >= 0 && index < ST.markHistory.length && !ST.markHistory[index]) index += step;
-    stReturnToMark(ST.markHistory[index], index);
+    stStepSelectedPage(key === 'ArrowUp' ? -1 : 1);
     return;
   }
   if (arrow) { stReturnToMark(stAdjacentMark(key === 'ArrowLeft' ? -1 : 1, frame, target)); return; }
-  if (ST.positionMarks[key]) { stReturnToMark(ST.positionMarks[key]); return; }
+  if (ST.positionMarks[key]) { stReturnToMark(ST.positionMarks[key], undefined, true); return; }
   const n = stSelectedMarkChat(frame, target);
   if (!n) { toast(L('请先选中一个页面', 'Select a page first')); return; }
   const here = Object.values(ST.positionMarks).filter(mark => stMarkNode(mark) === n);
@@ -1087,16 +1469,10 @@ function stPositionMarkKey(e, frame) {
   }
   let digit = key;
   if (key === ' ') {
-    let number = 1;
-    while (number <= ST_AUTO_MARKS && ST.positionMarks[number]) number++;
-    if (number > ST_AUTO_MARKS) {
-      toast(L('1–5 号标记已满，可按 6–9 加标，或选中标记后按 0 删除', 'Marks 1–5 are full. Use 6–9 to add a mark, or select one and press 0 to delete it.'));
-      return;
-    }
-    digit = String(number);
+    digit = stAllocateMarkSlot().digit;
   }
   const mark = {...view, page:PG.cur, id:n.id, key:n.key || null, title:stNodeTitle(n), managerProject:n.managerProject,
-    digit, auto:key === ' ', x:slot ? slot.x + slot.w / 2 : 0, y:slot?.y || 0};
+    digit, auto:key === ' ', markedAt:stMarkTimestamp(), x:slot ? slot.x + slot.w / 2 : 0, y:slot?.y || 0};
   if (reading) mark.reading = reading;
   if (!stMarkChat(n)) {
     const {file, memo, memoSource, planId, planProject, knowledge, knowledgeSource, pad, bw} = n;
@@ -1108,10 +1484,18 @@ function stPositionMarkKey(e, frame) {
   stSelectMark(mark); stVisitMark(mark); stMap();
 }
 
-async function stReturnToMark(mark, historyIndex) {
+function stMarkFoldedCategory(target) {
+  if (!stMarkChat(target)) return null;
+  const category = stGroupOf(target)?.id;
+  if (!category?.startsWith('pj:')) return null;
+  if (ST.catShut?.has(category)) return category;
+  const chats = stCategoryChats(category);
+  return chats.length && chats.every(w => w.small || w.mini) ? category : null;
+}
+async function stReturnToMark(mark, historyIndex, center = false) {
   if (!mark) return;
   if (ST.returningToMark) {
-    ST.nextMark = {mark, historyIndex};
+    ST.nextMark = {mark, historyIndex, center};
     return;
   }
   stSelectMark(mark);
@@ -1129,11 +1513,23 @@ async function stReturnToMark(mark, historyIndex) {
     if (stEdgeWheel.motion) { cancelAnimationFrame(stEdgeWheel.motion.frame); stEdgeWheel.motion = null; }
     const a = $('#starena'); if (!a) return;
     const from = a.scrollLeft;
+    const category = stMarkFoldedCategory(n || (!mark.resource && {type:'win', key:mark.key, managerProject:mark.managerProject}));
+    if (category) {
+      // A collapsed root can conceal expanded branches. Keep those siblings folded
+      // before revealing the target as its own column, preserving its parent link.
+      for (const other of stCategoryChats(category)) {
+        if (other === n) continue;
+        if (!other.small) stKidKeep(other, true);
+        other.small = true;
+        other.mini = false;
+      }
+      if (n?.par) n.tidyLinear = true;
+    }
     if (n) {
       if (n.managerParked) stPmActivate(n);
       n.mini = false;
       // A child of a folded branch needs its ancestors visible to be reachable.
-      for (const parent of stMarkAncestors(n)) {
+      for (const parent of category ? [] : stMarkAncestors(n)) {
         if (parent.small) { delete parent.small; stKidKeep(parent, false); }
         parent.mini = false;
       }
@@ -1154,10 +1550,21 @@ async function stReturnToMark(mark, historyIndex) {
     } else {
       n = stOpen(mark.key, {managerProject:mark.managerProject});
     }
+    let destination = mark;
+    if (category && !n.managerProject) {
+      const manager = await pmPanelStageOpen(n.id);
+      if (!ST.nodes.includes(n) || stGroupOf(n)?.id !== category || S.view !== 'stage') return;
+      if (manager) {
+        stFocus(n.id);
+        const targetPos = ST.pos?.get(n.id), managerPos = ST.pos?.get(manager.id);
+        if (targetPos && managerPos && targetPos.x >= managerPos.x)
+          destination = {...mark, offset:Math.max(0, Math.min(targetPos.x - managerPos.x, a.clientWidth - targetPos.w))};
+      }
+    }
     mark.page = PG.cur; mark.id = n.id;
     stReorderStop();
     a.scrollTo({left:from, behavior:'instant'});
-    stShow(n.id, true, mark);
+    stShow(n.id, !center, destination, center);
     a.focus({preventScroll:true});
     if (mark.reading) pgReturnToReading(n, mark.reading);
     stVisitMark(mark, historyIndex); stMap();
@@ -1166,7 +1573,7 @@ async function stReturnToMark(mark, historyIndex) {
     const next = ST.nextMark;
     ST.nextMark = null;
     if (next && ST.positionMarks[next.mark.digit] === next.mark)
-      await stReturnToMark(next.mark, next.historyIndex);
+      await stReturnToMark(next.mark, next.historyIndex, next.center);
   }
 }
 function stReorderStop() {
@@ -1239,9 +1646,7 @@ function stReorderEnd(frames, anchor) {
 }
 function stRender() {
   if (ST.drag?.dock || ST.overview) return;
-  if (typeof stPmSingle === "function") stPmSingle();
-  // Category filtering is temporarily disabled; old snapshots must not hide pages.
-  ST.groupFold = {}; ST.groupSolo = null;
+  ST.groupFold = {};
   const box = $("#stnodes"), bars = $("#stbars"); if (!box) return;
   if (stLimitPages()) stSave();
   const reorder = stReorderStart(box);
@@ -1249,31 +1654,52 @@ function stRender() {
   ST.sortAnchor = null;
   if (regathered) stSave();
   stGroupColors();
-  stSideList(); // Keep the settings overlay in sync before updating stage navigation.
+
   if (reorder && anchor && stWins().find(n => !n.small && !n.mini && !n.screenPin)?.id === anchor.id) {
     ST.sortLead = Math.max(ST.sortLead || 0, anchor.dx - ST_PADX - Math.ceil(innerWidth / 2));
   }
   const { units, A } = stLayout(), keep = new Set(ST.nodes.map((n) => n.id)), held = ST.drag?.n;
-  const managerSource = ST.nodes.find(n => n.type === 'win' && n.managerProject && !n.managerParked && !n.small && !n.mini)?.managerBeside;
-  box.querySelectorAll(":scope > .stnode").forEach((el) => { if (!keep.has(el.dataset.nid)) el.remove(); });
+  const activeManagers = ST.nodes.filter(n => n.type === 'win' && n.managerProject && !n.managerParked && !n.small && !n.mini);
+  const elements = new Map();
+  for (const element of box.querySelectorAll(":scope > .stnode")) {
+    if (keep.has(element.dataset.nid)) elements.set(element.dataset.nid, element);
+    else element.remove();
+  }
   const el = (n) => { const home = box;
-    let e = box.querySelector(`:scope > .stnode[data-nid="${n.id}"]`);
-    if (!e) { e = document.createElement("div"); e.className = `stnode t-${n.type}`; e.dataset.nid = n.id; e.innerHTML = n.type === "win" ? stWinHtml(n) : stCardHtml(n); home.appendChild(e); if (n.type === "win") { if (n.pad) stPadIn(e); else if (n.memo) memoMount(n, e); else if (n.knowledge) knowledgeMount(n, e); else if (n.file) stFileFrame(n, e); else stFrame(n, e); } }
+    let e = elements.get(n.id);
+    if (!e) { e = document.createElement("div"); e.className = `stnode t-${n.type}`; e.dataset.nid = n.id; e.innerHTML = n.type === "win" ? stWinHtml(n) : stCardHtml(n); home.appendChild(e); elements.set(n.id, e); if (n.type === "win") { if (n.pad) stPadIn(e); else if (n.memo) memoMount(n, e); else if (n.knowledge) knowledgeMount(n, e); else if (n.file) stFileFrame(n, e); else stFrame(n, e); } }
     else if (n.type !== "win" && n.type !== "note" && e.dataset.sig !== (n.title || "") + (S.forest ? 1 : 0)) e.innerHTML = stCardHtml(n);
     if (e.parentElement !== home) home.appendChild(e);
     if (n.type === "win") { stLayerLook(e, n); stBackLook(e, n); stBranchDockLook(e, n);
-      const f = e.querySelector("iframe"); if (!n.pad && !n.memo && !n.knowledge && !n.file && f && !f.hasAttribute("src") && !stFrame.pending?.has(f)) stFrame(n, e);
+      const clocks = e.querySelector(".stwh .st-run-clocks");
+      if (clocks) {
+        const active = n.run ? ST.tasksByChat?.get(unifiedFeedKey(n.key)) : [];
+        const tasks = active?.length ? active : n.run && n.runAt ? [{key:n.key, at:n.runAt}] : [];
+        const signature = JSON.stringify(tasks);
+        if (clocks._tasks !== signature) {
+          clocks.hidden = !tasks.length;
+          clocks.innerHTML = stRunClocks(tasks, stTitle);
+          clocks._tasks = signature;
+        }
+      }
+      const f = e.querySelector("iframe") || e.querySelector(".stloading"); if (!n.pad && !n.memo && !n.knowledge && !n.file && !n._stageSuspended && f && !f.hasAttribute("src") && !stFrame.pending?.has(f)) stFrame(n, e);
     }
     if (n.type === 'win') {
       e.classList.toggle('st-manager-page', !!n.managerProject);
       const globalEntry = e.querySelector('[data-stw="global"]');
-      if (globalEntry) { globalEntry.hidden = !(n.managerProject || n.key?.startsWith('chat:pm-')); globalEntry.setAttribute('aria-expanded', String(!!ST.listOpen)); }
+      if (globalEntry) { globalEntry.hidden = !(n.managerProject || n.key?.startsWith('chat:pm-')); }
       const entry = e.querySelector('[data-stw="manager"]');
       if (entry) {
         entry.hidden = !!n.managerProject || !!n.key?.startsWith('chat:pm-');
-        entry.classList.toggle('on', n.id === managerSource);
-        entry.setAttribute('aria-expanded', String(n.id === managerSource));
-        entry.title = n.id === managerSource ? L('收起管理员', 'Collapse manager') : L('在左侧展开管理员', 'Open manager on the left');
+        const catId = stGroupOf(n)?.id;
+        const besideManager = activeManagers.find(m => !m.screenPin && m.managerBeside === n.id);
+        const pinnedManager = catId && !ST.pinLayerCollapsed && activeManagers.find(m => m.screenPin && 'pj:' + m.managerProject === catId);
+        const showing = !!(besideManager || pinnedManager);
+        entry.classList.toggle('on', showing);
+        if (pinnedManager) entry.removeAttribute('aria-expanded');
+        else entry.setAttribute('aria-expanded', String(showing));
+        entry.title = pinnedManager ? L('在固定位置聚焦本分类管理员', 'Focus this category’s pinned manager')
+          : showing ? L('收起管理员', 'Collapse manager') : L('在左侧展开管理员', 'Open manager on the left');
         entry.setAttribute('aria-label', entry.title);
       }
     }
@@ -1294,11 +1720,12 @@ function stRender() {
     }
     if (u.kind === "cat") {   // a folded category: its name, upright, and how many pages are in it
       for (const w of u.wins) foldedSlots.set(w.id, {x:u.x, y:8, w:u.w});
-      barHtml += `<button class="stcatfold" style="left:${u.x}px;top:8px;width:${ST_CATW}px;height:${A.h - 8}px;--wc:${esc(u.g?.c || "var(--line-3)")}" data-stcat="${esc(u.g?.id || "")}" title="${esc(L(`${u.g?.name} · ${u.wins.length} 个对话都已折叠，点开`, `${u.g?.name} · all ${u.wins.length} folded, click to open`))}"><span>${esc(u.g?.name || "")}</span><em>${u.wins.length}</em></button>`;
+      const action = u.g.id.startsWith('pj:') ? L('打开分类管理员', 'Open category manager') : L('展开分类', 'Expand category');
+      barHtml += `<button class="stcatfold" style="left:${u.x}px;top:8px;width:${ST_CATW}px;height:${A.h - 8}px;--wc:${esc(u.g?.c || "var(--line-3)")}" data-stcat="${esc(u.g?.id || "")}" title="${esc(u.g.name + ' · ' + action)}"><span>${esc(u.g?.name || "")}</span><em>${u.wins.length}</em></button>`;
       continue;
     }
     if (u.kind === "lines" && !u.hide) { // Category-coloured thin lines; hover for the name, click to open.
-      u.wins.forEach((w, i) => { const x = u.x + i * (ST_LINE + 4); foldedSlots.set(w.id, {x, y:8, w:ST_LINE}); barHtml += `<button class="stfoldline" style="left:${x}px;top:8px;width:${ST_LINE}px;height:${A.h - 8}px;--wc:${esc(stGroupOf(w)?.c || 'var(--line-3)')}" data-stunfold="${esc(w.id)}" title="${esc((w.file ? w.title : stTitle(w.key)))}" aria-label="${esc(L('打开：', 'Open: ') + (w.file ? w.title : stTitle(w.key)))}"><span class="stline-title">${esc((w.file ? w.title : stTitle(w.key)))}</span></button>`; });
+      u.wins.forEach((w, i) => { const x = u.x + i * (ST_LINE + (ST.groupSolo ? 0 : 4)); foldedSlots.set(w.id, {x, y:8, w:ST_LINE}); barHtml += `<button class="stfoldline" style="left:${x}px;top:8px;width:${ST_LINE}px;height:${A.h - 8}px;--wc:${esc(stGroupOf(w)?.c || 'var(--line-3)')}" data-stunfold="${esc(w.id)}" title="${esc((w.file ? w.title : stTitle(w.key)))}" aria-label="${esc(L('打开：', 'Open: ') + (w.file ? w.title : stTitle(w.key)))}"><span class="stline-title">${esc((w.file ? w.title : stTitle(w.key)))}</span></button>`; });
       continue;
     }
     if (u.kind === "lines" || (u.kind === "stack" && u.hide)) continue;
@@ -1353,10 +1780,11 @@ function stRender() {
     }
   }
   // Detached pages stay mounted, but consume no space in the scrolling row.
-  for (const n of stWins().filter(n => n.screenPin && !n.small)) {
+  for (const n of stWins().filter(n => n.screenPin && !n.small && !stGroupHidden(n))) {
     const e = el(n); n.el = e;
     const w = Math.min(n.screenPin.resizedWidth || n.screenPin.width || n.bw || ST_MINW, A.w);
-    place(e, 0, 2, w, A.h - 2);
+    place(e, 0, 2, w, A.h - 2, !ST.pinLayerCollapsed);
+    e.classList.toggle("focus", n.id === ST.focus);
     stMiniLook(e, false); stWsLook(e, n);
     pos.set(n.id, {x: 0, y: 2, w, h: A.h - 2});
   }
@@ -1366,6 +1794,7 @@ function stRender() {
     barHtml += `<div class="stwsband" style="left:${l}px;width:${r - l}px;--wc:${ST.groupColors?.get("ws:" + id) || w.c}" title="${esc(w.name)}"></div>`; }
   for (const n of stWins()) {
     n.el?.classList.toggle("conversation-expanded", !!n.big);
+    n.el?.classList.toggle("stage-fullscreen", !!n.fullscreen);
     // Migrate saved full-screen windows back into the scrollable canvas.
     if (n.el?.hasAttribute("popover")) {
       n.el.hidePopover(); n.el.removeAttribute("popover");
@@ -1377,11 +1806,20 @@ function stRender() {
       button.setAttribute("aria-pressed", String(!!n.fullscreen));
     }
   }
-  bars.innerHTML = barHtml;
-  bars.querySelectorAll(".stfoldline").forEach(stBindSummaryHover);
+  // Keep hovered/focused edge controls mounted on routine layout refreshes.
+  // Compare normalized markup so drag-written positions are still restored.
+  const barTemplate = document.createElement('template');
+  barTemplate.innerHTML = barHtml;
+  if (bars.innerHTML !== barTemplate.innerHTML) {
+    bars.replaceChildren(barTemplate.content);
+    bars.querySelectorAll(".stfoldline").forEach(stBindSummaryHover);
+  }
 
   box.querySelectorAll(".stnode").forEach((e) => { if (e.dataset.r !== String(rid) && e !== held?.el) e.hidden = true; });   // cards of a small page wait unseen
-  ST.pos = pos; ST.foldPositions = foldedSlots; ST.units = units; window.stPinApply?.(); requestAnimationFrame(stMap); if (!ST.drag) stGrow();
+  ST.pos = pos; ST.foldPositions = foldedSlots; ST.units = units; window.stPinApply?.();
+  if (ST.rz) ST.rz.deferMap = true;
+  else requestAnimationFrame(stMap);
+  if (!ST.drag) stGrow();
   if (moved && !ST.managerPlacing) ST.movedAt = Math.max(ST.movedAt || 0, performance.now() + 280);   // until the .28 s slide has ended
   if (typeof stPmRendered === "function") stPmRendered();
   if (regathered || reorder) stKeepAnchor(anchor);
@@ -1463,35 +1901,46 @@ function stScheduleFrameLoads(delay = 100) {
   stFrame.timer = setTimeout(() => {
     if (S.view !== "stage" || document.hidden || ST.frameMoving || ST.navigation || ST.drag || ST.pan || ST.overview || (typeof stShiftMotion !== "undefined" && stShiftMotion)) return;
     // A page booting mid-motion stalls it for 0.1–0.3 s: load once the stage has been still for a moment.
+    const inputDelay = globalThis.liveInputDelay?.();
+    if (inputDelay) { stScheduleFrameLoads(inputDelay); return; }
     const still = performance.now() - (ST.movedAt || -Infinity);
     if (still < 140) { stScheduleFrameLoads(160 - still); return; }
     const arena = $("#starena"); if (!arena) return;
     const a = arena.getBoundingClientRect(), ready = [], now = performance.now(), frames = new Map();
     const left = arena.scrollLeft || 0, viewport = arena.clientWidth || a.right - a.left;
+    const reader = arena.querySelector?.('.st-pdf-reader.focus.stage-fullscreen:not([hidden],.small,.mini,.stkfold,.st-screen-pinned)');
     // Measure once per window, before mutating any iframe or placeholder.
     for (const n of stWins()) {
       if (n.pad || n.memo || n.knowledge) continue;
-      const f = n.el?.querySelector("iframe"); if (!f?.isConnected) continue;
+      const f = n.el?.querySelector("iframe") || n.el?.querySelector(".stloading"); if (!f?.isConnected) continue;
       // Use stage geometry: querying inside each offscreen iframe can force its layout.
-      const pos = ST.pos?.get(n.id), drawable = !n.el.hidden && !n.small && !ST.folded?.has(n.id);
-      const r = pos && !n.screenPin ? {left:a.left + pos.x - left, right:a.left + pos.x + pos.w - left,
+      const pos = ST.pos?.get(n.id), drawable = (!reader || reader === n.el || n.screenPin) && !n.el.hidden && !n.small && !ST.folded?.has(n.id);
+      const r = !drawable ? null : pos && !n.screenPin && n.el !== reader ? {left:a.left + pos.x - left, right:a.left + pos.x + pos.w - left,
         top:a.top + (pos.y || 0), bottom:a.top + (pos.y || 0) + (pos.h ?? a.bottom-a.top),
         width:pos.w, height:pos.h ?? a.bottom-a.top} : f.getBoundingClientRect();
       const visible = drawable && !!(r.width && r.height && r.right > a.left && r.left < a.right && r.bottom > a.top && r.top < a.bottom);
-      try { const w = f.contentWindow, state = w?.S; if (state) {
+      try { const w = f.hasAttribute("src") && f.contentWindow, state = w?.S; if (state) {
         const paused = state.stageDormant || state.stageMotion;
         state.stageDormant = !visible; state.stageMotion = false;
         if (visible && paused) w.pgaStageActivated?.();
       } } catch {}
       if ((visible || f._pgaInView) && f.hasAttribute("src")) f._pgaSeenAt = now;
+      // The loading mascot belongs to the outer document. Dormant iframe state
+      // alone cannot stop its animations on a clipped/offscreen window.
+      n.el.classList.toggle('st-offscreen', !visible);
       f._pgaInView = visible;
       frames.set(f, {n, f, visible, near:drawable && r.right > a.left - viewport * .75 && r.left < a.right + viewport * .75,
-        distance: Math.abs((r.left + r.right - a.left - a.right) / 2)});
+        distance: drawable ? Math.abs((r.left + r.right - a.left - a.right) / 2) : Infinity});
     }
     // A bounded working set survives quick round trips across several categories.
     // Recently started documents also get a grace period so short visits cannot thrash them.
+    const {deviceMemory, hardwareConcurrency} = window.navigator || {};
+    const constrained = (deviceMemory > 0 && deviceMemory <= 4) || (hardwareConcurrency > 0 && hardwareConcurrency <= 4);
+    // WebKit does not report device memory. A large canvas is itself a reason
+    // to limit idle documents even when hardware hints are unavailable.
+    const warmLimit = constrained ? 2 : frames.size >= 20 ? 4 : 12;
     const warm = new Set([...frames.values()].filter(({n, f, visible}) => !n.file && !visible && f.hasAttribute("src") && f._pgaSeenAt != null && now - f._pgaSeenAt < 300000)
-      .sort((x,y) => y.f._pgaSeenAt - x.f._pgaSeenAt).slice(0,12).map(x => x.f));
+      .sort((x,y) => y.f._pgaSeenAt - x.f._pgaSeenAt).slice(0,warmLimit).map(x => x.f));
     // A suspended conversation is resumed only when its window is back in view.
     // stFrame restores the normal load handler and page-state restoration path.
     let suspended = false;
@@ -1515,9 +1964,15 @@ function stScheduleFrameLoads(delay = 100) {
         if (!queued && key && state?.uid) try { queued = JSON.parse(localStorage.getItem(`pga:followups:${state.uid}:${key}`) || "[]").length > 0; } catch {}
         const draft = f.contentDocument?.querySelector("#chatText")?.value || state?.chatDraft || "";
         const restoringDraft = window.PG?.pending?.get(n.id)?.draft;
+        // A fresh iframe initially fetches only the latest history page.
+        if (state?.chatLoads?.[key] || state?.chatOlderLoads?.[key] || state?.chatPages?.[key]?.expanded) continue;
         // Managers own a separate unsaved document, attachment store and task poller.
         // Leave them resident until that state has an explicit snapshot format.
-        if (n.managerProject || n.key?.startsWith("chat:pm-") || n._pgRestoring || restoringDraft || stBusy(n) || (live && !live.finished) || state?.sending || state?.regenBusy || state?.knowledgePreparing || state?.followupDraining || state?.remoteRun || state?.followupActive || queued || state?.att?.length || draft.length > 0 || (sel && !sel.isCollapsed) || (active && !["BODY", "HTML"].includes(active.tagName)) || typeof pgProg !== "function") continue;
+        // A remote observer can be recreated from the server on return. A frame
+        // owning a request, a queued send or an optimistic prompt must stay alive.
+        const observer = state?.remoteRun && state.remoteRun === key && !state.live?.release && !window.__pgaPendingAsk?.[key];
+        const ownsWork = !observer && (stBusy(n) || (live && !live.finished) || state?.sending || state?.remoteRun);
+        if (n.managerProject || n.key?.startsWith("chat:pm-") || n._pgRestoring || restoringDraft || ownsWork || state?.regenBusy || state?.knowledgePreparing || state?.followupDraining || state?.followupActive || queued || state?.att?.length || draft.length > 0 || (sel && !sel.isCollapsed) || (active && !["BODY", "HTML"].includes(active.tagName)) || typeof pgProg !== "function") continue;
         const progress = pgProg(n, null) || (!draft ? { turns: 0, msgs: 0, msg: 0, off: 0, end: true, draft: "", title: stNodeTitle(n) } : null);
         if (!progress) continue;
         n.prog = progress; window.PG?.pending?.set(n.id, progress); n._stageSuspended = true; suspended = true;
@@ -1525,7 +1980,7 @@ function stScheduleFrameLoads(delay = 100) {
         f._pgaStageLoad = null;
         clearTimeout(f._pgaWatch); f._pgaLoading = null;
         window.pgCancelRestore?.(n);
-        f.removeAttribute("src");
+        if (f.remove) f.remove(); else f.removeAttribute("src");
         stFrameLoading(n, "queued");
       } catch {}
     }
@@ -1534,9 +1989,9 @@ function stScheduleFrameLoads(delay = 100) {
       if (!f.isConnected) { stFrame.pending.delete(f); continue; }
       const entry = frames.get(f); if (!entry) continue;
       const {n, visible, near, distance} = entry;
-      if (n.file && !visible) continue;
+      if (n._stageSuspended || (n.file && !visible)) continue;
       const savedDraft = n && (n.prog?.draft || window.PG?.pending?.get(n.id)?.draft);
-      if (savedDraft || visible || (near && still >= 700)) ready.push({n, f, url, visible,
+      if (savedDraft || visible || (!constrained && near && still >= 700)) ready.push({n, f, url, visible,
         priority: visible ? (n.id === ST.focus ? -1 : distance) : savedDraft ? 1e8 : 1e9 + distance});
     }
     ready.sort((x,y) => x.priority - y.priority);
@@ -1552,7 +2007,7 @@ function stScheduleFrameLoads(delay = 100) {
       else stFrameStart(f, url);
     }
     if (ready.length || inFlight.length) stScheduleFrameLoads(180);
-    else if (still < 700 && [...frames.values()].some(({f, near}) => near && stFrame.pending?.has(f))) stScheduleFrameLoads(720 - still);
+    else if (!constrained && still < 700 && [...frames.values()].some(({f, near}) => near && stFrame.pending?.has(f))) stScheduleFrameLoads(720 - still);
     else if (warm.size || [...frames.values()].some(({f}) => f.hasAttribute('src'))) stScheduleFrameLoads(10000);
   }, delay);
 }
@@ -1561,26 +2016,17 @@ function stFrame(n, el, force = false) {
   if (typeof readingRepairNode === 'function') readingRepairNode(n);
   // Restored snapshots may contain a stale display key; the fork identity wins.
   if (n.branchKey) n.key = n.branchKey;
+  if (n.key && typeof unifiedFeedKey === "function") n.key = unifiedFeedKey(n.key);
   const q = new URLSearchParams({ view: "chats", embed: "1" });
   if (n.key) { if (S.allChats?.some((c) => c.key === n.key) || n.key.startsWith("chat:") || n.key.startsWith("run:")) q.set("c", n.key); else q.set("item", n.key); }
   if (n.managerProject && n.key?.startsWith("chat:pm-")) q.set("manager", n.managerProject);
-  if (AS_UID) q.set("as", AS_UID); if (Q.get("lang")) q.set("lang", Q.get("lang")); if (n.agent) q.set("agent", n.agent);   // a branch: answered by the agent it was given
-  const f = el.querySelector("iframe"), url = "/?" + q;
+  if (AS_UID) q.set("as", AS_UID); if (Q.get("lang")) q.set("lang", Q.get("lang"));
+  const f = el.querySelector("iframe") || el.querySelector(".stloading"), url = "/?" + q;
   if (!force && f.hasAttribute('src') && f._pgaURL === url && f._pgaNodeId === n.id && f._pgaStageLoad) return;
   f._pgaURL = url;
   f._pgaNodeId = n.id;
   clearTimeout(f._pgaWatch); f._pgaLoading = null;
   stFrameLoading(n, "queued");
-  if (f._pgaStageLoad) f.removeEventListener("load", f._pgaStageLoad);
-  f._pgaStageLoad = () => {
-    if (stFrame.pending?.has(f) || f.contentDocument?.URL === "about:blank") return;
-    const current = ST.nodes.find(w => w.id === n.id); if (!current) return;
-    try { stHold(f, current); stSide(current); stShortLook(current); f.contentWindow.knowledgeSyncButtons?.(); } catch {}
-    try { if (typeof pgWatchScroll === "function") pgWatchScroll(f.contentDocument); } catch {}
-    window.pgRestore?.(current, f);
-    stFrameWatch(f);
-  };
-  f.addEventListener("load", f._pgaStageLoad);   // reused frames bind once and restore the current snapshot
   if (!f.hasAttribute("src") && (document.hidden || n.id !== ST.focus || n._stageSuspended || ST.frameMoving || ST.navigation || ST.drag || ST.pan || ST.overview || (typeof stShiftMotion !== "undefined" && stShiftMotion))) {
     (stFrame.pending ||= new Map()).set(f, url); stScheduleFrameLoads();
   } else {
@@ -1616,6 +2062,27 @@ function stFrameRetry(n) {
   stFrame(n, n.el, true);
 }
 function stFrameStart(f, url) {
+  // A queued card only needs its loading surface. Even an about:blank iframe
+  // creates a browsing context that participates in the stage's frame lifecycle.
+  if (f.classList?.contains("stloading")) {
+    const placeholder = f;
+    f = document.createElement("iframe");
+    f.title = "conversation";
+    f._pgaNodeId = placeholder._pgaNodeId;
+    f._pgaURL = url;
+    f._pgaInView = placeholder._pgaInView;
+    placeholder.before(f);
+  }
+  if (f._pgaStageLoad) f.removeEventListener("load", f._pgaStageLoad);
+  f._pgaStageLoad = () => {
+    if (stFrame.pending?.has(f) || f.contentDocument?.URL === "about:blank") return;
+    const current = ST.nodes.find(w => w.id === f._pgaNodeId); if (!current) return;
+    try { stHold(f, current); stSide(current); stShortLook(current); f.contentWindow.knowledgeSyncButtons?.(); } catch {}
+    try { if (typeof pgWatchScroll === "function") pgWatchScroll(f.contentDocument); } catch {}
+    window.pgRestore?.(current, f);
+    stFrameWatch(f);
+  };
+  f.addEventListener("load", f._pgaStageLoad);   // reused frames bind once and restore the current snapshot
   clearTimeout(f._pgaWatch);
   f._pgaStartedAt = performance.now();
   f._pgaLoading = {at: f._pgaStartedAt, previous: f.contentDocument};
@@ -1663,17 +2130,22 @@ function stHold(f, n) {                          // inside a conversation: press
   let h = null, dragged = false;
   stPageClickBind(doc, () => dragged ? null : current(), () => cw.getSelection());
   doc.addEventListener("keydown", (e) => {
-    const n = current(); if (!n) return;
+    // A key in the selected page is editing, not a new stage selection.
+    if (e.key !== "Escape" && (ST.focus === n.id || e.key === "Shift")) return;
+    const node = current(); if (!node) return;
     if (e.key === "Escape") { clearTimeout(stSizeTimer); stSizeTimer = null; }
-    if (e.key === "Escape" && ST.listOpen) { stDropToggle(false, true); e.preventDefault(); e.stopImmediatePropagation(); return; }
     if (e.key === "Escape" && typeof stMoreClose === "function" && stMoreClose(true)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
-    if (e.key === "Escape" && n.big) { stMax(n, false); return; }
-    stFocus(n.id);
+    if (e.key === "Escape" && node.big) { stMax(node, false); return; }
+    if (ST.focus !== node.id && e.key !== "Shift") stFocus(node.id);
   }, true);
   doc.addEventListener("pointerdown", (e) => {
     const n = current(); if (!n) return;
     dragged = false; stFocus(n.id);
-    if (n.par || n.screenPin) return;                                // a branch is not carried about on its own
+    if (n.screenPin && e.button === 0 && !e.shiftKey && !e.target.closest(ST_DBL_SKIP + ", #pmview")) {
+      stPinDrag(n, e, e.target);
+      return;
+    }
+    if (e.shiftKey || n.par || n.screenPin) return;                  // a branch is not carried about on its own
     if (e.button !== 0 || e.target.closest(ST_DBL_SKIP + ", #pmview")) return;
     h = { sx: e.screenX, sy: e.screenY, on: false, t: setTimeout(() => { if (!h) return; h.on = true; doc.documentElement.classList.add("stgrab");
       try { doc.documentElement.setPointerCapture(e.pointerId); } catch {} const target = current(); if (target) stGrab(target, h.sx, h.sy, e.clientX); cw.getSelection()?.removeAllRanges(); }, 250) };
@@ -1687,7 +2159,7 @@ function stHold(f, n) {                          // inside a conversation: press
   doc.addEventListener("pointerup", end, true); doc.addEventListener("pointercancel", end, true);
   doc.addEventListener("selectstart", (e) => { if (h?.on) e.preventDefault(); }, true);
   doc.addEventListener("click", (e) => {
-    if (ST.listOpen && !e.defaultPrevented) stDropToggle(false);
+
     if (!e.defaultPrevented && typeof stMoreClose === "function" && stMoreClose()) return;
     const n = current(); if (n && e.detail >= 2 && !e.target.closest(ST_DBL_SKIP)) stClickSize(n, e, cw.getSelection());
   }, true);   // dismiss the overlay and keep double-click sizing in the existing frame listener
@@ -1710,7 +2182,7 @@ function stPageClickBind(surface, nodeAt, selection) {
   surface.addEventListener("click", e => {
     const from = down ? previous : ST.focus;
     cancel(); down = null;
-    if (e.detail !== 1 || moved || ST.drag || ST.pan || e.target.closest("[data-pdgo], input, textarea, select, button, a, video, [contenteditable], #ccomp, .cm-editor, .monaco-editor, .fp-img, [data-rz], [data-stunfold], [data-doc]")) return;
+    if (e.shiftKey || e.detail !== 1 || moved || ST.drag || ST.pan || e.target.closest("[data-pdgo], input, textarea, select, button, a, video, [contenteditable], #ccomp, .cm-editor, .monaco-editor, .fp-img, [data-rz], [data-stunfold], [data-doc]")) return;
     const n = nodeAt(e); if (!n || selection()?.toString()) return;
     const reveal = () => {
       ST.pageClickTimer = null;
@@ -1734,69 +2206,6 @@ function stDragSoon(sx, sy) {                      // one move per frame, howeve
 function stDragFlush() { if (ST.raf) { cancelAnimationFrame(ST.raf); ST.raf = 0; if (ST.nx) stDragTo(...ST.nx); } ST.nx = null; }
 
 
-/* ------------------------------------------------ The settings button opens this overlay on demand.
-   It keeps the history index and tools close at hand without taking width from the horizontal stage. */
-function stSideList() {
-  const v = $("#vStage"), lp = stPanel(), open = !!ST.listOpen, w = Math.max(280, Math.min(520, lp.w || 360));
-  let box = $("#stlist");
-  if (!box) {
-    v.insertAdjacentHTML("beforeend", `<aside class="stlist side" id="stlist"><i class="lrz lrz-e" data-lrz="e" title="${L("拖动改宽度", "Drag to resize")}"></i>
-      <div class="stlh"><b>${L("历史与设置", "History and settings")}</b><em class="cvdim" id="stln"></em><span class="grow"></span>
-      <button class="stb" id="stlstruct" title="${L("整理上层结构：合并 / 改名文件夹", "Tidy the folders: merge or rename them")}">🗂</button><button class="stb" id="stlmk" data-rk="only" title="${L("只看标注和置顶的", "Only the marked and pinned")}">★</button><button class="stb" data-stlistmin title="${L("关闭设置面板", "Close settings panel")}">‹</button></div><input id="stlq" placeholder="${L("搜对话…", "Search…")}"><div class="stli" id="stli"></div>
-      <div class="stmy" id="stmy"><i class="stmysep" data-mysep title="${L("拖动改高度 · 双击还原", "Drag to resize · double-click to reset")}"></i><button type="button" class="stmyh" id="stmytoggle" aria-controls="stmyl" aria-expanded="false"><span class="stfoldarrow">▸</span><b>${L("我的输入", "What I typed")}</b><em class="cvdim" id="stmyn"></em></button><div class="stmyl" id="stmyl" hidden></div></div><details class="sttools" id="sttools"><summary title="${L("工具与设置", "Tools and settings")}" aria-label="${L("工具与设置", "Tools and settings")}"><span aria-hidden="true">⚙</span></summary><div id="sttoolsbody"><fieldset class="sttidyrules"><legend>${L("全局对话整理规则","Global conversation tidy rules")}</legend>
-        <label>${L("每个分类保持展开的对话数","Conversations to keep open per category")} <input data-rule="keep" type="number" required min="1" max="${ST_KEEP}" value="${stTidyRules().keep}"></label>
-        <label>${L("其余对话最小化保留天数（超期关闭）","Days to keep other chats minimized before closing")} <input data-rule="days" type="number" required min="0" value="${stTidyRules().days}"></label></fieldset></div></details></aside>`);
-    box = $("#stlist"); box.style.width = w + "px";
-    box.querySelector('.sttidyrules').addEventListener('change', e => {
-      const input = e.target, rules = stTidyRules(), key = input.dataset.rule;
-      if (!key) return;
-      if (!input.reportValidity() || !Number.isSafeInteger(input.valueAsNumber)) { input.value = rules[key]; return; }
-      rules[key] = input.valueAsNumber;
-      try { localStorage.setItem('pga_tidy_rules', JSON.stringify(rules)); }
-      catch { input.value = stTidyRules()[key]; toast(L('设置保存失败','Could not save settings')); }
-    });
-    const close = box.querySelector("[data-stlistmin]");
-    close.textContent = "×"; close.title = L("关闭设置面板", "Close settings panel"); close.setAttribute("aria-label", close.title);
-    $("#stmytoggle").addEventListener("click", () => {
-      stPanel().myOpen = !stPanel().myOpen; stPanelSave(); stMyHeight();
-      if (stPanel().myOpen) { stInputs(); stInputsDraw(); }
-    });
-    const settings = $("#sttools"); settings.open = stPanel().toolsOpen ?? true;
-    settings.addEventListener("toggle", () => { stPanel().toolsOpen = settings.open; stPanelSave(); });
-    document.addEventListener("click", (e) => {
-      if (!ST.listOpen || S.view !== "stage" || e.defaultPrevented || e.target.closest?.("#stlist, #stlbar")) return;
-      stDropToggle(false);
-    });
-    $("#stlq").addEventListener("input", (e) => { ST.q = e.target.value.toLowerCase(); stListItems(); stInputsDraw(); });
-    box.querySelector("[data-lrz]").addEventListener("pointerdown", (e) => {     // resize the overlay without changing the canvas
-      if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); e.target.setPointerCapture(e.pointerId);
-      ST.lmove = { x: e.clientX, w0: box.offsetWidth }; v.classList.add("dragging", "resizing");
-    });
-    const sep = box.querySelector("[data-mysep]");                              // the line above 我的输入: up or down, the list above following
-    sep.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); sep.setPointerCapture(e.pointerId);
-      ST.mymove = { y: e.clientY, h0: $("#stmy").offsetHeight }; sep.classList.add("on");
-    });
-    sep.addEventListener("dblclick", () => { delete stPanel().myh; stPanelSave(); stMyHeight(); });
-    box.addEventListener("pointermove", (e) => {
-      const y = ST.mymove; if (y) { stPanel().myh = Math.round(Math.max(60, Math.min(box.clientHeight - 160, y.h0 - (e.clientY - y.y)))); stMyHeight(); return; }
-      const m = ST.lmove; if (!m) return; stPanel().w = Math.max(280, Math.min(520, m.w0 + e.clientX - m.x)); box.style.width = stPanel().w + "px";
-    });
-    const end = () => {
-      if (ST.mymove) { ST.mymove = null; sep.classList.remove("on"); stPanelSave(); }
-      if (!ST.lmove) return; ST.lmove = null; v.classList.remove("dragging", "resizing"); stPanelSave();
-    };
-    box.addEventListener("pointerup", end); box.addEventListener("pointercancel", end);
-  }
-  stPanelTools(); stMyHeight(); box.style.width = w + "px"; box.hidden = !open; v.classList.remove("chats-open"); v.style.setProperty("--chats-w", "0px");
-  const bar = $("#stlbar"); if (bar) { bar.hidden = false; bar.textContent = "⚙"; bar.setAttribute("aria-expanded", String(open)); bar.setAttribute("aria-controls", "stlist"); bar.title = L("设置与历史", "Settings and history"); bar.setAttribute("aria-label", bar.title); }
-  if (!open) return;
-  const sig = String(recentItems().length) + (recentItems()[0]?.item || "") + (recentItems()[0]?.title || "") + stWins().map((w) => w.key).join();
-  if (box.dataset.sig !== sig) { box.dataset.sig = sig; stListItems(); }
-  stInputs();
-  const wired = ST.nodes.filter((n) => stDock(n) && n.win);     // world and self knowledge have no rows here any more: nothing hidden stays wired
-  if (wired.length) { wired.forEach((n) => { n.win = null; }); stSave(); stContexts(); }
-}
 async function stSync(b) {                         // ⟳: the import, now — new and changed conversations from the apps on this machine
   if (b.classList.contains("on")) return;
   const n0 = recentItems().length; b.classList.add("on"); b.title = L("正在导入…", "Importing…");
@@ -1820,42 +2229,144 @@ function stTidyRules() {
   } catch {}
   return defaults;
 }
+function stSaveTidyRule(key, value) {
+  const rules = stTidyRules();
+  if (!Number.isSafeInteger(value)) return { ok: false, rules };
+  if (key === 'keep' && (value < 1 || value > ST_KEEP)) return { ok: false, rules };
+  if (key === 'days' && value < 0) return { ok: false, rules };
+  rules[key] = value;
+  try { localStorage.setItem('pga_tidy_rules', JSON.stringify(rules)); return { ok: true, rules }; }
+  catch { return { ok: false, rules: stTidyRules(), storageError: true }; }
+}
+function stIsCategoryChat(w) {
+  return !w.managerProject && !w.key?.startsWith('chat:pm-') && !w.file && !w.pad && !w.memo && !w.knowledge;
+}
+function stCategoryChats(category) {
+  return stWins().filter(w => stIsCategoryChat(w) && stGroupOf(w)?.id === category);
+}
+function stChatHasMark(w) {
+  return !!(stMarks()[w.key]?.mark || stFindMark(w));
+}
+function stFifthWidth() {
+  return Math.max(1, Math.floor((stArena().w - 2 * ST_PADX) / 5));
+}
 function stTidyCategory(category) {
+  const foldAll = category === undefined;
+  const groups = new Map(), documents = [], managers = [];
+  const readingKeys = new Set(foldAll && typeof S !== 'undefined'
+    ? (S.allChats || []).filter(c => c.reading || c.reading_info).map(c => c.key) : []);
+  for (const w of stWins()) {
+    if (foldAll && (w.file || w.readingKey || w.readingSource || readingKeys.has(w.key))) {
+      documents.push(w);
+      continue;
+    }
+    if (foldAll && (w.managerProject || w.key?.startsWith('chat:pm-'))) {
+      managers.push(w);
+      continue;
+    }
+    if (!stIsCategoryChat(w)) continue;
+    const id = stGroupOf(w)?.id || '';
+    if (!foldAll && (!w.key || id !== category)) continue;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(w);
+  }
+  if (!groups.size && !documents.length && !managers.length) {
+    toast(category === undefined ? L('当前页面没有可整理的对话', 'No conversations to tidy on this page')
+      : L('该分类没有可整理的对话', 'No conversations to tidy in this category'));
+    return;
+  }
   const {keep, days} = stTidyRules(), cutoff = Date.now() - days * 86400000;
   const recent = new Map(recentItems().map(x => [x.item, x]));
-  const categoryWins = stWins().filter(w => stGroupOf(w)?.id === category);
-  const wins = categoryWins.filter(w => w.key && !w.managerProject && !w.key.startsWith('chat:pm-')
-    && !w.file && !w.pad && !w.memo && !w.knowledge);
+  let opened = 0, minimized = 0, closed = 0, foldedCategories = 0;
+  for (const [id, wins] of groups) {
+    const result = stApplyCategoryTidy(id, wins, recent, keep, cutoff);
+    opened += result.opened;
+    minimized += result.minimized;
+    closed += result.closed;
+    if (result.foldedCategory) foldedCategories++;
+  }
+  if (foldAll) {
+    const restore = new Set(ST.foldAllIds);
+    for (const id of groups.keys()) for (const key of ST.foldCatIds?.[id] || []) restore.add(key);
+    if (documents.length) {
+      const width = stFifthWidth();
+      for (const w of documents) {
+        if (!stChatHasMark(w)) {
+          delete w.tidyDocument;
+          if (!w.small && !w.mini) {
+            stKidKeep(w, true);
+            w.small = true;
+            restore.add(w.id);
+          }
+          continue;
+        }
+        Object.assign(w, {bw:width, kw:width, tidyDocument:true, tidyCompact:true, tidyLinear:true});
+        for (const k of ['big','fullscreen','bigWidth','pre']) delete w[k];
+        if (w.screenPin) w.screenPin.resizedWidth = width;
+        if (!w.small && !w.mini) restore.delete(w.id);
+      }
+    }
+    for (const w of managers) {
+      w.mini = false;
+      if (!w.small) {
+        stKidKeep(w, true);
+        w.small = true;
+        restore.add(w.id);
+      }
+    }
+    ST.foldAllIds = [...restore];
+  }
+  stRender(); stSave(); if (closed) stContexts();
+  stListItems(); window.pgLocalSave?.();
+  if (!foldAll && foldedCategories) {
+    toast(L('本分类的对话均已超过保留期限，已折叠这些对话','Folded the conversations in this category because they are past the retention period.'));
+  } else {
+    const counts = L(`已展开 ${opened} 个对话，最小化 ${minimized} 个，关闭 ${closed} 个`,
+      `Opened ${opened}, minimized ${minimized}, closed ${closed}`);
+    toast(counts);
+  }
+}
+function stApplyCategoryTidy(category, wins, recent, keep, cutoff) {
   const times = new Map(wins.map(w => [w, stMapTime(w, recent)]));
-  if (wins.length && wins.every(w => times.get(w) > 0 && times.get(w) < cutoff)) {
-    const visible = categoryWins.filter(w => !w.mini);
-    const open = visible.filter(w => !w.small);
+  const marked = [], unmarked = [];
+  for (const w of wins) {
+    if (stChatHasMark(w) || w.run || stBusy(w)) marked.push(w);
+    else unmarked.push(w);
+  }
+  if (!marked.length && wins.every(w => times.get(w) > 0 && times.get(w) < cutoff)) {
+    const visible = wins.filter(w => !w.mini);
     ST.foldCatIds ||= {};
-    const restore = new Set(ST.foldCatIds[category] || []);
-    for (const w of open) {
-      restore.add(w.id);
+    const previous = new Set(ST.foldCatIds[category]);
+    const restore = visible.filter(w => !w.small || previous.has(w.id));
+    ST.foldCatIds[category] = (restore.length ? restore : visible).map(w => w.id);
+    for (const w of visible) {
+      if (w.small) continue;
       stKidKeep(w, true);
       w.small = true;
     }
-    ST.foldCatIds[category] = restore.size ? [...restore] : visible.map(w => w.id);
     ST.catOpen?.delete(category);
     ST.mapExpanded?.delete(category);
-    stRender(); stSave(); stListItems(); window.pgLocalSave?.();
-    toast(L('该分类的对话均已超过保留期限，已全部折叠','All conversations are past the retention period. Category folded.'));
-    return;
+    return {opened: 0, minimized: 0, closed: 0, foldedCategory: true};
   }
   const ranks = wins.map(w => w.ord).sort((a,b) => a-b);
-  wins.sort((a,b) => times.get(b) - times.get(a));
-  const width = Math.max(1, Math.floor((stArena().w - 2 * ST_PADX - 8) / 2));
+  unmarked.sort((a,b) => times.get(b) - times.get(a));
+  const ordered = [...marked, ...unmarked];
+  const opened = marked.length || Math.min(keep, wins.length);
+  const room = stArena().w - 2 * ST_PADX;
+  const width = Math.max(1, Math.floor(room / 2));
+  const markedWidth = stFifthWidth();
   let closed = 0, folded = 0;
-  for (const [i,w] of wins.entries()) {
-    const small = i >= keep, time = times.get(w);
-    if (small && time > 0 && time < cutoff && stRememberPage(w)) {
+  for (const [i,w] of ordered.entries()) {
+    const small = i >= opened, time = times.get(w);
+    if (i >= opened && time > 0 && time < cutoff && stRememberPage(w)) {
       stClose(w, {deferRender:true}); closed++; continue;
     }
     if (small !== !!w.small) stKidKeep(w, small);
     if (small) folded++;
-    Object.assign(w, {ord:ranks[i], bw:width, kw:width, tidyCompact:true, tidyLinear:true, mini:false, small});
+    const hasMark = stChatHasMark(w);
+    const pageWidth = hasMark ? markedWidth : width;
+    if (w.screenPin && hasMark) w.screenPin.resizedWidth = pageWidth;
+    Object.assign(w, {ord:ranks[i], bw:pageWidth, kw:pageWidth, tidyMarked:hasMark, tidyCompact:true, tidyLinear:true, mini:false, small});
     for (const k of ['big','fullscreen','bigWidth','pre','branchGap','fx','fy','branchDocked','kidsCollapsed']) delete w[k];
   }
   if (ST.foldCatIds) delete ST.foldCatIds[category];
@@ -1863,27 +2374,16 @@ function stTidyCategory(category) {
     const ids = new Set(wins.map(w => w.id));
     ST.foldAllIds = ST.foldAllIds.filter(id => !ids.has(id));
   }
-  stRender(); stSave(); if (closed) stContexts();
-  stListItems(); window.pgLocalSave?.();
-  toast(L(`已展开 ${Math.min(keep,wins.length)} 个对话，最小化 ${folded} 个，关闭 ${closed} 个`,
-    `Opened ${Math.min(keep,wins.length)}, minimized ${folded}, closed ${closed}`));
+  return {opened, minimized: folded, closed, foldedCategory: false};
 }
 document.addEventListener('click', e => {
-  const b=e.target.closest('[data-sttidycat]'); if(!b)return;
-  e.preventDefault();e.stopImmediatePropagation();stTidyCategory(b.dataset.sttidycat);
+  const button = e.target.closest('[data-sttidycat], [data-sttidyall]');
+  if (!button) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  stTidyCategory(button.dataset.sttidycat);
 },true);
 window.stTidyCategory=stTidyCategory;
-function stDropToggle(open, restoreFocus = false) { // update the settings overlay without laying out the stage again
-  const lp = stPanel(); ST.listOpen = lp.open = open ?? !ST.listOpen; stPanelSave();
-  clearTimeout(ST.listFocusTimer); ST.listFocusTimer = null;
-  const focusEpoch = ST.listFocusEpoch = (ST.listFocusEpoch || 0) + 1;
-  stSideList();
-  document.querySelectorAll('[data-stw="global"]').forEach(b => b.setAttribute('aria-expanded', String(!!ST.listOpen)));
-  const button = $("#stlbar"); if (button) button.setAttribute("aria-expanded", String(!!ST.listOpen));
-  if (ST.listOpen) {
-    ST.listFocusTimer = setTimeout(() => { if (ST.listFocusEpoch !== focusEpoch) return; ST.listFocusTimer = null; if (ST.listOpen) $("#stlq")?.focus(); }, 30);
-  } else if (restoreFocus) button?.focus();
-}
 function stMyHeight() {
   const box = $("#stlist"), lp = stPanel(); if (!box) return;
   const open = !!lp.myOpen;
@@ -1894,12 +2394,6 @@ function stMyHeight() {
   if (list) list.hidden = !open;
   if (toggle) { toggle.setAttribute("aria-expanded", String(open)); toggle.querySelector(".stfoldarrow").textContent = open ? "▾" : "▸"; }
 }
-function stPanelTools() {
-  const body = $("#sttoolsbody"); if (!body) return;
-  const foot = document.querySelector(".rail > .foot");
-  // Move the original controls, retaining IDs, listeners and settings state.
-  if (foot && S.view === "stage") body.appendChild(foot);
-}
 function stPanelSave() { try { localStorage.setItem("pga_st_lp", JSON.stringify(ST.lp || {})); } catch {} }
 /* Each row: one conversation, under its project (pga.projectsort files them when they are imported). Newest first;
    pinned ones above the rest; a mark (★, or a word of yours) on any. */
@@ -1907,7 +2401,8 @@ const stMarks = () => (ST.marks ||= (() => { try { return JSON.parse(localStorag
 function stMarkSet(key, f) {
   const m = stMarks(), o = { ...(m[key] || {}) }; f(o);
   if (o.pin || o.mark) m[key] = o; else delete m[key];
-  try { localStorage.setItem("pga_marks", JSON.stringify(m)); } catch {} stListItems();
+  try { localStorage.setItem("pga_marks", JSON.stringify(m)); } catch {} stListItems(); stMap();
+  if (typeof conversationSidebar !== "undefined" && conversationSidebar.visible()) conversationSidebar.draw();
 }
 function stLeafOf(key) {                           // the world tree's leaf for a conversation, by its key
   if (ST.leafAt !== W.nodes) { ST.leafAt = W.nodes; ST.leaves = new Map(W.nodes.filter((n) => n.kind === "leaf" && n.ref).map((n) => [n.ref, n])); }
@@ -1936,8 +2431,8 @@ function stInputsDraw() {
   const n = $("#stmyn"); if (n) n.textContent = String(xs.length);
 }
 document.addEventListener("click", (e) => {
-  const r = S.view === "stage" && e.target.closest?.("#stmy [data-inkey]"); if (!r) return;
-  e.preventDefault(); e.stopPropagation(); pjOpenOn(window, r.dataset.inkey, r.dataset.inrun, r.dataset.inrun ? "" : r.title);
+  const r = S.view === "chats" && e.target.closest?.("#stmy [data-inkey]"); if (!r) return;
+  e.preventDefault(); e.stopPropagation(); openItem(r.dataset.inkey); pjOpenOn(null, r.dataset.inkey, r.dataset.inrun, r.dataset.inrun ? "" : r.title);
 }, true);
 document.addEventListener("click", e => {
   const more = e.target.closest("[data-stproject-more]");
@@ -1951,35 +2446,29 @@ function stListItems() {                           // every past conversation, n
   const xs = recentItems().filter((x) => (!q || (x.title || "").toLowerCase().includes(q) || (M[x.item]?.mark || "").toLowerCase().includes(q))
     && (!ST.onlyMarked || M[x.item]) && (!fd || stFolderOf(x.item).some((f) => f.id === fd.id)));
   const pinned = xs.filter((x) => M[x.item]?.pin).sort((a, b) => M[b.item].pin - M[a.item].pin), rest = xs.filter((x) => !M[x.item]?.pin);
-  const SS = stStat(), have = new Map(xs.map((x) => [x.item, x]));
-  const opened = [...new Set(stWins().filter((w) => w.key && !w.pad).map((w) => w.key))]     // the pages open on the stage, latest first
-    .map((k) => {
-      const item = have.get(k) || (!q && !ST.onlyMarked && !fd ? { item:k, title:stTitle(k) } : null);
-      if (!item) return null;
-      const time = Math.max(Date.parse(item.last || '') || 0, ...stWins().filter(w=>w.key===k).map(w=>Math.max(w.runAt || 0,w.completedAt || 0)));
-      return {...item, last:time ? new Date(time).toISOString() : item.last};
-    }).filter(Boolean).sort((a, b) => String(b.last || "").localeCompare(String(a.last || "")));
-  const row = (x, open) => { const m = M[x.item] || {}, s = SS.get(x.item);
+  const SS = stStat();
+  const folderIcon = `<svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.3 1.5h4.9A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>`;
+  const starIcon = `<svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9-2.84-2.76 3.92-.57z"/></svg>`;
+  const row = (x) => { const m = M[x.item] || {}, s = SS.get(x.item);
     const st = s?.run ? `<i class="rst run" title="${L("正在处理…", "Working…")}"></i>${s.at ? `<i class="rtime" data-runat="${s.at}">${stDur(Date.now() - s.at)}</i>` : ""}` : s?.num ? `<i class="rst num" title="${L("做完了，还没看", "Done, not seen yet")}">${s.num}</i>` : "";
-    return `<div class="ritem ${m.pin ? "pinned" : ""} ${m.mark ? "marked" : ""}" data-ritem="${esc(x.item)}" title="${esc((x.title || "") + " · " + (x.agent ? agentLabel(x.agent) : "PGA") + (x.last ? " · " + ago(x.last) : ""))}">
-      <div class="rline">${st}<b>${esc(x.title || L("新对话", "New chat"))}</b>${m.mark ? `<i class="rmark">${esc(m.mark)}</i>` : ""}${open && x.last ? `<i class="rago">${esc(ago(x.last))}</i>` : ""}
-        <span class="racts"><button data-rk="project" title="${L('归入分类', 'Move to category')}">📂</button><button data-rk="pin" title="${m.pin ? L("取消置顶", "Unpin") : L("置顶", "Pin to the top")}">${m.pin ? "⊗" : "📌"}</button><button data-rk="mark" title="${m.mark ? L("改标注（清空就去掉）", "Change the mark (empty removes it)") : L("标注", "Mark it")}">★</button></span></div></div>`; };
+    return `<div class="ritem ${_hereKey() === x.item ? "on" : ""} ${m.pin ? "pinned" : ""} ${m.mark ? "marked" : ""}" data-ritem="${esc(x.item)}" title="${esc((x.title || "") + " · " + (x.agent ? agentLabel(x.agent) : "PGA") + (x.last ? " · " + ago(x.last) : ""))}">
+      <div class="rline">${st}<b>${esc(x.title || L("新对话", "New chat"))}</b>${m.mark ? `<i class="rmark">${esc(m.mark)}</i>` : ""}
+        <span class="racts">${/^(chat:|run:|c:|imp:)/.test(x.item) ? `<button type="button" data-cat-action="archive" data-chat-key="${esc(pjCanonical(x.item))}" title="${L('归档对话','Archive conversation')}">▣</button><button type="button" data-cat-action="delete" data-chat-key="${esc(pjCanonical(x.item))}" title="${L('删除对话','Delete conversation')}">×</button>` : ''}${m.pin ? `<button type="button" data-rk="pin" title="${L("取消置顶", "Unpin")}" aria-label="${L("取消置顶", "Unpin")}">×</button>` : ""}<button type="button" data-rk="mark" class="${m.mark ? "on" : ""}" title="${m.mark ? L("改标注（清空就去掉）", "Change the mark (empty removes it)") : L("标注", "Mark it")}" aria-label="${L("标注", "Mark it")}">${starIcon}</button><button type="button" data-rk="project" title="${L('归入分类', 'Move to category')}" aria-label="${L('归入分类', 'Move to category')}">${folderIcon}</button></span></div></div>`; };
   let html = "";
-  if (pinned.length) html += `<div class="rgrp">📌 ${L("置顶", "Pinned")}</div>` + pinned.map((x) => row(x)).join("");
-  for (const g of pjGroups(rest.slice(0, 400))) {   // every conversation under its project (the folder it ran in), the latest project first
+  if (pinned.length) html += `<div class="rgrp rgrp-pinned">${L("置顶", "Pinned")}</div>` + pinned.map((x) => row(x)).join("");
+  for (const g of pjGroups(rest)) {   // every conversation under its project (the folder it ran in), the latest project first
     const shut = !q && pjShut(g.name);
     const order = new Map(stWins().filter(w => w.key && !w.mini && ST.pos?.has(w.id)).map((w,i) => [w.key,i]));
     const items = g.items.slice().sort((a,b) => (order.get(a.item) ?? Infinity) - (order.get(b.item) ?? Infinity));
     const limit = q ? Infinity : (ST.projectLimits?.[g.name] || 3);
     html += pjHead(g, shut) + (shut ? "" : items.slice(0, limit).map(x => row(x)).join("")
-      + (items.length > 3 ? `<button class="txt" data-stproject-more="${esc(g.name)}">${limit >= items.length ? L("收起至 3 条", "Show 3") : L(`显示更多（${items.length - limit}）`, `Show more (${items.length - limit})`)}</button>` : ""));
+      + (items.length > 3 ? `<button type="button" class="txt" data-stproject-more="${esc(g.name)}">${limit >= items.length ? L("收起至 3 条", "Show 3") : L(`显示更多（${items.length - limit}）`, `Show more (${items.length - limit})`)}</button>` : ""));
   }
-  if (opened.length) html += `<div class="rgrp">▢ ${L("打开的 · 按时间", "Open · by time")}</div>` + opened.map((x) => row(x, true)).join("");
   const keep = box.scrollTop;
   box.innerHTML = (fd ? `<div class="rfold">📁 ${esc(worldPath(fd).slice(1).map((f) => f.title).join(" › "))}<button data-rk="unfolder" title="${L("看全部", "Show all")}">×</button></div>` : "")
     + (html || `<div class="cvdim" style="padding:10px">${L("没有找到", "Nothing found")}</div>`);
   box.scrollTop = keep; const n = $("#stln"); if (n) n.textContent = String(xs.length);
-  $("#stlmk")?.classList.toggle("on", !!ST.onlyMarked);
+  const mk = $("#stlmk"); if (mk) { mk.classList.toggle("on", !!ST.onlyMarked); mk.setAttribute("aria-pressed", String(!!ST.onlyMarked)); }
   stOver();
 }
 function stRailNode(key, win) {
@@ -2022,8 +2511,7 @@ function stOver(updateMarks = true) {                              // the wires 
 document.addEventListener("pointerdown", (e) => {
   if (S.view !== "stage" || e.button !== 0) return;
   const it = e.target.closest("#stlist [data-ritem]"); if (!it || e.target.closest("[data-rk]")) return;
-  const r = it.getBoundingClientRect();
-  ST.rp = { key: it.dataset.ritem, x: e.clientX, y: e.clientY, pin: e.clientX > r.right - 26, wire: false };
+  ST.rp = { key: it.dataset.ritem, x: e.clientX, y: e.clientY, pin: false, wire: false };
 }, true);
 document.addEventListener("pointermove", (e) => {
   const p = ST.rp; if (!p) return;
@@ -2052,7 +2540,7 @@ document.addEventListener("pointerup", (e) => {
   if (w && stWins().some((x) => x.id === w && x.key !== p.key)) { stRailNode(p.key, w); stRender(); stSave(); stContexts(); } else stOver();
 }, true);
 document.addEventListener("click", (e) => {                     // the sidebar's own click (open in the chats page) is not wanted here
-  const rk = S.view === "stage" && e.target.closest?.("#stlist [data-rk]");
+  const rk = S.view === "chats" && e.target.closest?.("#stlist [data-rk]");
   if (rk) { e.stopPropagation(); e.preventDefault(); const key = rk.closest("[data-ritem]")?.dataset.ritem, op = rk.dataset.rk;
     if (op === "project") { pjAssignDialog(key, rk); }
     else if (op === "pin") stMarkSet(key, (o) => { o.pin = o.pin ? 0 : Date.now(); });
@@ -2087,7 +2575,7 @@ function stFrameMotion(moving) {
 function stWhenIdle() {
   return new Promise(resolve => {
     const check = () => {
-      if (S.view !== 'stage' || (!ST.frameMoving && !ST.navigation && !ST.drag && !ST.pan
+      if (S.view !== 'stage' || (!ST.frameMoving && !ST.navigation && !ST.drag && !ST.pan && !globalThis.liveInputDelay?.()
         && !(typeof stShiftMotion !== 'undefined' && stShiftMotion) && performance.now() - (ST.movedAt || -Infinity) >= 140)) resolve();
       else setTimeout(check, 80);
     };
@@ -2193,15 +2681,12 @@ function stEdgeHold(id, side) {
     if (u.kind === "win" && !u.win.small) u.win.bw = u.w;
     if (u.kind === "stack" && !u.wins.every(n => n.small)) u.par.kw = u.w;
   }
-  const gap = u => {
-    if (u?.kind === "stack") return {owner:u.par, field:"branchGap", value:u.par.branchGap ?? ST_FORKGAP};
-    if (u?.kind === "col" || (u?.kind === "win" && !us.some(c => c.kind === "col" && c.win === u.win)))
-      return {owner:u.win, field:"pre", value:u.win.pre || 0};
-    return null;
-  };
   return {owner:unit.kind === "stack" ? unit.par : unit.win, field:unit.kind === "stack" ? "kw" : "bw",
     pages:unit.kind === "stack" ? unit.wins : [unit.win],
-    width:unit.w, before:gap(unit), after:gap(us[i + 1]), leading:gap(us[0]),
+    followers:(side.includes("w") ? us.slice(0, i) : us.slice(i + 1))
+      .flatMap(u => u.kind === "stack" ? u.wins : u.kind === "win" ? [u.win] : u.nodes || [])
+      .map(n => n.el).filter(el => el && !el.hidden),
+    width:unit.w, lead:ST.sortLead || 0,
     scroll: typeof stSL === "function" ? stSL() : 0};
 }
 function stResizeIntoGap(r, dx, maxWidth) {
@@ -2209,19 +2694,18 @@ function stResizeIntoGap(r, dx, maxWidth) {
   const west = r.d.includes("w");
   let width = Math.round(Math.max(Math.min(320, hold.width), Math.min(Math.max(maxWidth, hold.width), hold.width + (west ? -dx : dx))));
 
-  const delta = width - hold.width, gap = west ? hold.before : hold.after;
+  const delta = width - hold.width;
   // An enlarged page's layout override otherwise ignores the manual width.
   // Start from its painted width; only an actual resize leaves enlarged mode.
   if (delta) for (const n of hold.pages || []) { delete n.big; delete n.fullscreen; delete n.bigWidth; }
   hold.owner[hold.field] = width;
-  if (west && hold.leading) {
+  if (west) {
     // Translate the preceding row, preserving every gutter and the opposite edge.
-    const offset = hold.leading.value + (r.off0 || 0) - delta;
-    hold.leading.owner[hold.leading.field] = Math.max(0, offset);
+    const offset = hold.lead + (r.off0 || 0) - delta;
+    ST.sortLead = Math.max(0, offset);
     r.scrollTarget = hold.scroll + Math.max(0, -offset);
     ST.shift = 0;
   } else {
-    if (gap) gap.owner[gap.field] = Math.max(0, gap.value - delta);
     ST.shift = r.off0;
   }
   return true;
@@ -2309,7 +2793,12 @@ function stSettle(d) {                             // a page let go: everything 
   let c = ST_PADX + (ST.edgeSpace || 0); for (const b of bs) { b.x = Math.max(b.x, c); c = b.x + b.w + G; }   // only what still overlaps moves on to the right
   // the order of the pages, then their widths and gaps, written so the next layout puts them exactly here
   const seq = bs.flatMap((b) => b.wins), wins = stWins().filter((o) => !o.mini);
-  wins.sort((p, q) => (seq.includes(p.id) ? seq.indexOf(p.id) : 1e4 + wins.indexOf(p)) - (seq.includes(q.id) ? seq.indexOf(q.id) : 1e4 + wins.indexOf(q))).forEach((o, k) => { o.ord = k; });
+  if (ST.mapMode === "time") {
+    wins.sort((p, q) => (seq.includes(p.id) ? seq.indexOf(p.id) : 1e4 + wins.indexOf(p)) - (seq.includes(q.id) ? seq.indexOf(q.id) : 1e4 + wins.indexOf(q))).forEach((o, k) => { o.ord = k; if (o.overviewOrder != null) o.overviewOrder = k; });
+    ST.timeManualOrder = true;
+  } else {
+    wins.sort((p, q) => (seq.includes(p.id) ? seq.indexOf(p.id) : 1e4 + wins.indexOf(p)) - (seq.includes(q.id) ? seq.indexOf(q.id) : 1e4 + wins.indexOf(q))).forEach((o, k) => { o.ord = k; });
+  }
   for (const b of bs) {
     if (b.page) { b.win.bw = b.w - b.off; delete b.win.pre; }
     if (b.key === "stack" && b.par) { b.par.kw = b.w; b.par.branchGap = 0; }
@@ -2425,25 +2914,23 @@ function stContexts() {                          // send each window's wired-in 
 function stBringBeside(key, sourceKey) {
   if (!key) return;
   const source = ST.nodes.find(n => n.type === "win" && n.key === sourceKey);
-  const n = stOpen(key, source ? {win:source.id} : undefined);
+  const n = stOpen(key, source ? {win:source.id, continueRight:!!source.managerProject} : undefined);
   if (!n || !source || n === source) return n;
-  // Move the existing node, retaining its iframe, draft, running task and descendants.
-  if (n.par) {
-    const parent = ST.nodes.find(w => w.id === n.par);
-    n.from ||= parent?.key;
-    if (parent?.sel === n.id) delete parent.sel;
-    delete n.par; delete n.branchDocked; delete n.branchWeight;
+  if (!source.managerProject) {
+    // Move the existing node, retaining its iframe, draft, running task and descendants.
+    if (n.par) {
+      const parent = ST.nodes.find(w => w.id === n.par);
+      n.from ||= parent?.key;
+      if (parent?.sel === n.id) delete parent.sel;
+      delete n.par; delete n.branchDocked; delete n.branchWeight;
+    }
+    const wins = stWins().filter(w => w !== n);
+    wins.splice(wins.indexOf(source) + 1, 0, n);
+    wins.forEach((w,i) => { w.ord = i; if (w.overviewOrder != null) w.overviewOrder = i; });
+    delete n.small; n.mini = false;
+    (ST.stageOpen ||= new Set()).add(n.id);
+    stFocus(n.id, true);
   }
-  if (source.managerProject) {
-    source.managerBeside = n.id;
-    (ST.stageOpen ||= new Set()).add(source.id);
-  }
-  const wins = stWins().filter(w => w !== n);
-  wins.splice(wins.indexOf(source) + 1, 0, n);
-  wins.forEach((w,i) => { w.ord = i; if (w.overviewOrder != null) w.overviewOrder = i; });
-  delete n.small; n.mini = false;
-  (ST.stageOpen ||= new Set()).add(n.id);
-  stFocus(n.id, true);
   if (source.screenPin && source.managerProject) {
     const arena = $("#starena"), pos = ST.pos.get(n.id);
     if (arena && pos) {
@@ -2453,7 +2940,7 @@ function stBringBeside(key, sourceKey) {
         ST.sortLead = (ST.sortLead || 0) - left;
         stRender();
       }
-      arena.scrollTo({left:Math.max(0, left), behavior:"instant"});
+      arena.scrollTo({left:Math.max(0, left), behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
     }
   }
   stSave(); stContexts();
@@ -2471,26 +2958,32 @@ function stInsertRight(wins, n, source) {
   }
 }
 function stOpen(key, at) {
-  let n = key && ST.nodes.find((x) => x.type === "win" && x.key === key);
+  const norm = k => k && typeof unifiedFeedKey === "function" ? unifiedFeedKey(k) : k;
+  const free = !key && !at?.branchFrom && !at?.project;
+  key = free ? pjNewFreeKey() : norm(key);
+  let n = key && ST.nodes.find((x) => x.type === "win" && norm(x.key) === key);
+  if (n && key && n.key !== key) n.key = key;
   const fresh = !n;
-  const sourceId = at?.win || (!key || at?.project ? stAnchor()?.id || ST.focus : null);
+  const sourceId = at?.win || (free || !key || at?.project ? stAnchor()?.id || ST.focus : null);
   const by = ST.nodes.find(w => w.type === "win" && w.id === sourceId);
   const beside = !!by && !!at?.managerProject && at.managerBeside === by.id;
-  const sourcePos = beside && ST.pos?.get(by.id), sourceArena = beside && $("#starena");
+  const right = !!at?.continueRight && !!by && by !== n;
+  const anchored = beside || right;
+  const sourcePos = anchored && ST.pos?.get(by.id), sourceArena = anchored && $("#starena");
   const anchor = sourcePos && sourceArena ? {id:by.id, dx:sourcePos.x - sourceArena.scrollLeft} : null;
-  if (beside) {
+  if (anchored) {
     stNavigationStop(); stShiftStop();
     if (stEdgeWheel.motion) { cancelAnimationFrame(stEdgeWheel.motion.frame); stEdgeWheel.motion = null; }
     sourceArena?.scrollTo({left:sourceArena.scrollLeft, behavior:'instant'});
     const p = n && ST.pos?.get(n.id);
     // A second click on the same ready position is a focus action, not another
     // insertion, animation or iframe navigation.
-    if (n && n.managerBeside === by.id && !n.managerParked && !n.small && !n.mini && p && sourceArena
+    if (beside && n && n.managerBeside === by.id && !n.managerParked && !n.small && !n.mini && p && sourceArena
       && p.x >= sourceArena.scrollLeft && p.x + p.w <= sourceArena.scrollLeft + sourceArena.clientWidth) {
       stFocus(n.id); if (typeof stPmReady === "function") stPmReady(n); stScheduleFrameLoads(0); return n;
     }
   }
-  const insert = (fresh || beside) && !!by;
+  const insert = (fresh || anchored) && !!by;
   if (insert) {
     const layout = stLayout();
     stFreezeWidths();
@@ -2503,13 +2996,13 @@ function stOpen(key, at) {
     if (stShiftMotion) { cancelAnimationFrame(stShiftMotion.frame); stGlideEnd(); }
   }
   if (!n) {
-    const card = key && ST.nodes.find((x) => x.type === "conv" && x.key === key);
+    const card = key && ST.nodes.find((x) => x.type === "conv" && norm(x.key) === key);
     const wins = stWins();
     if (card) ST.nodes = ST.nodes.filter((c) => c !== card);
     n = { id: stId(), type: "win", key: key || null, side: false };
     stInsertRight(wins, n, by || wins.find(w => w.id === card?.win));
     ST.nodes.push(n);
-    if (by && (!at?.project || stGroupOf(by)?.id === 'pj:' + at.project)) {
+    if (!free && by && (!at?.project || stGroupOf(by)?.id === 'pj:' + at.project)) {
       n.from = by.key || by.from; n.creationGroup = stGroupOf(by); if (stWs(by)) n.ws = by.ws;
     }
     if (at?.branchFrom) n.branchFrom = at.branchFrom;   // a branch: by time it stands just after what it grew from
@@ -2528,17 +3021,40 @@ function stOpen(key, at) {
     delete n.managerBeside;
   }
   if (n.managerProject && typeof stPmActivate === "function") stPmActivate(n);
+  if (right) {
+    // A window can itself become the source after it was brought beside another.
+    if (by.continueBeside === n.id) delete by.continueBeside;
+    for (const other of ST.nodes) if (other.continueBeside === by.id) delete other.continueBeside;
+    if (by.managerProject) {
+      if (n.par) {
+        const parent = ST.nodes.find(w => w.id === n.par);
+        n.from ||= parent?.key;
+        if (parent?.sel === n.id) delete parent.sel;
+        delete n.par;
+      }
+      by.managerBeside = n.id;
+      if (anchor && !by.screenPin) anchor.dx = Math.min(anchor.dx, Math.max(ST_PADX,
+        sourceArena.clientWidth - sourcePos.w - (n.bw || stHalfWidth()) - 6));
+    }
+    n.continueBeside = by.id;
+    if (n.par) n.tidyLinear = true;
+    delete n.branchDocked; delete n.small; delete n.screenPin;
+    delete n.big; delete n.fullscreen;
+    stInsertRight(stWins().filter(w => w !== n), n, by);
+    (ST.stageOpen ||= new Set()).add(by.id);
+    ST.stageOpen.add(n.id);
+  }
   if (beside) {
     n.managerBeside = by.id;
     delete n.small; delete n.par; delete n.screenPin; delete n.big; delete n.fullscreen; delete n.bigWidth;
-    n.bw = Math.min(n.bw || 400, 440);
+    n.bw ||= stHalfWidth();
     const wins = stWins().filter(w => w !== n);
     wins.splice(wins.indexOf(by), 0, n);
     wins.forEach((w, i) => { w.ord = i; if (w.overviewOrder != null) w.overviewOrder = i; });
     (ST.stageOpen ||= new Set()).add(n.id);
     ST.stageOpen.add(by.id);
   }
-  n.mini = false; n.lastUsedAt = n.openedAt = Date.now(); if (fresh && !at?.pinnedFrom) n.bw = beside ? Math.min(400, stHalfWidth()) : stHalfWidth();   // new conversations occupy half the stage; existing sizes stay as set
+  n.mini = false; n.lastUsedAt = n.openedAt = Date.now(); if (fresh && !at?.pinnedFrom) n.bw = stHalfWidth();   // new conversations occupy half the stage; existing sizes stay as set
   if (beside && anchor) {
     // Make room on the left in one placement. Retain the source's screen
     // position when there is room; otherwise move it only by the missing room.
@@ -2547,9 +3063,8 @@ function stOpen(key, at) {
   const group = stGroupOf(n)?.id;
   if (fresh) { stRecallPage(n); if (group?.startsWith("pj:")) ST.pmTried?.delete(group.slice(3)); }
   if (group && ST.groupFold) delete ST.groupFold[group];
-  if (ST.groupSolo && ST.groupSolo !== group) ST.groupSolo = null;
   if (at?.pending) n.title = L("从这里继续…", "Carrying on…");
-  if (beside && anchor) {
+  if (anchored && anchor) {
     stGroupGather();
     const unit = stLayout().units.find(u => u.kind === 'win' && u.win === by || u.kind === 'stack' && u.wins.includes(by));
     // Moving a manager from before the source can exhaust the left scroll space.
@@ -2562,7 +3077,9 @@ function stOpen(key, at) {
     // Insertion bypasses stFocus: keep the toolbar on the manager just opened,
     // rather than letting its next click reopen the previous category.
     if (beside && typeof stPmFollow === 'function') stPmFollow(n);
-    const v = $("#vStage"), before = beside ? new Map() : stRects();
+    const managerRight = right && by.managerProject;
+    const v = $("#vStage"), before = anchored && !managerRight ? new Map() : stRects();
+    if (managerRight) { stReorderStop(); ST.managerPlacing = true; }
     if (beside) {
       before.delete(n.el); ST.managerPlacing = true;
       if (typeof stReorderStop === 'function') stReorderStop();
@@ -2570,7 +3087,7 @@ function stOpen(key, at) {
     v?.classList.add("inserting");
     try { stRender(); } finally { ST.managerPlacing = false; }
     if (at?.pending) { n.el?.classList.add("stpending"); n.el?.querySelector(".stwin")?.setAttribute("data-pending", L("正在从这里分出新对话…", "Branching from here…")); const t = n.el?.querySelector(".stwt"); if (t) t.textContent = n.title; }
-    if (beside && anchor) stKeepAnchor(anchor);
+    if (anchored && anchor) stKeepAnchor(anchor);
     if (!beside) stSlide(before);
     // Commit the manager's final geometry without a FLIP/entrance animation.
     // Flush once while transitions are disabled, before removing the class.
@@ -2586,7 +3103,7 @@ function stOpen(key, at) {
     try { stFocus(n.id, true); }
     finally { ST.managerPlacing = false; if (v) void v.offsetWidth; v?.classList.remove("inserting"); }
   } else stFocus(n.id, true);
-  stSave(); stContexts(); if (!beside) stShow(n.id);
+  stSave(); stContexts(); if (!anchored) stShow(n.id);
   if (n.managerProject) {
     n.el?._managerEntrance?.cancel();
     if (typeof stPmReady === "function") stPmReady(n);
@@ -2595,6 +3112,7 @@ function stOpen(key, at) {
   // Opacity and transform only: they run off the main thread, so the new page loading cannot make them stutter.
   const surface = document.querySelector(`.stnode[data-nid="${n.id}"]`);
   if (beside) surface?._managerEntrance?.cancel();
+  if (right && by.managerProject && !fresh) return n;
   const entrance = surface?.animate?.(insert ? [{ opacity: 0, transform: `translateX(-${beside ? 12 : 28}px)` }, { opacity: 1, transform: "none" }] : [{ opacity: 0 }, { opacity: 1 }], { duration: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : beside ? 180 : 260, easing: "cubic-bezier(.2,.8,.2,1)" });
   if (beside && surface) surface._managerEntrance = entrance;
   return n;
@@ -2617,7 +3135,7 @@ function stOpenAt(key, x) {                         // a page opened where you d
   rest.splice(at, 0, n); rest.forEach((o, i) => { o.ord = i; });
   ST.focus = n.id; stRender(); stSave(); stShow(n.id);
 }
-function stShow(id, animate = false, mark) {                              // move only as far as it takes to bring the page wholly into the arena (which already excludes the sidebar)
+function stShow(id, animate = false, mark, center = false) {                              // move only as far as it takes to bring the page wholly into the arena (which already excludes the sidebar)
   stNavigationStop();
   const n = ST.nodes.find((x) => x.id === id), p = ST.pos?.get(id), a = $("#starena");
   if (!p || !a || p.tab || !n || n.mini || n.max || n.screenPin || ST.drag || ST.pan || ST.overview) return;   // a small page floats, a full-screen one is the screen
@@ -2626,15 +3144,16 @@ function stShow(id, animate = false, mark) {                              // mov
   // The arena already excludes sidebars. Move by exactly the hidden portion;
   // a page wider than the viewport can only reveal its leading edge.
   let left = Math.max(0, p.w > W || p.x < sl + vleft ? p.x - vleft : p.x + p.w > sl + vright ? p.x + p.w - vright : sl);
-  if (Number.isFinite(mark?.offset) && mark.offset < vright && mark.offset + p.w > vleft)
+  if (center) left = Math.max(0, p.x + (p.w - a.clientWidth) / 2);
+  else if (Number.isFinite(mark?.offset) && mark.offset < vright && mark.offset + p.w > vleft)
     left = Math.max(0, p.x - mark.offset);
   if (Math.abs(left - sl) < 1) return;
-  if (left + W > a.scrollWidth) stGrow(left + W);
+  if (left + a.clientWidth > a.scrollWidth) stGrow(left + a.clientWidth);
   const now = performance.now(), rapid = ST.showAt != null && now - ST.showAt < 180;
   const far = Math.abs(left - sl) > W;
   const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   if (animate && !reduced) stNavigationStart(a, Math.max(0, left), {mark});
-  else a.scrollTo({ left: Math.max(0, left), behavior: n.managerProject || reduced || far || rapid ? "instant" : "smooth" });
+  else a.scrollTo({ left: Math.max(0, left), behavior: center || n.managerProject || reduced || far || rapid ? "instant" : "smooth" });
   ST.showAt = now;
 }
 function stNavigationStop() {
@@ -2706,6 +3225,8 @@ function stFocus(id, render) {
   if (n0?.done) { delete n0.done; window.stSaw?.(n0.key); stSave(); requestAnimationFrame(stMap); stListItems(); if (!render) stRender(); }   // looked at: its number goes
   const sameFocus = ST.focus === id;
   ST.focus = id;
+  if (!sameFocus && typeof conversationSidebar !== "undefined" && conversationSidebar.stageOpen) conversationSidebar.select(n0?.key);
+  if (!sameFocus && typeof window !== "undefined") window.memoSyncMentions?.();
   if (!sameFocus && n0?.type === "win") {
     try { n0.el?.querySelector("iframe")?.contentWindow?.chatReadVisibleResults?.(); } catch {}
   }
@@ -2758,7 +3279,7 @@ function stSmallLook(e, n) {
   chip.style.setProperty('--collapsed-color', n.memo ? 'var(--memo-collapsed-color)' : stGroupOf(n)?.c || 'var(--accent)');
   chip.setAttribute('aria-expanded', String(!n.small));
   const mb = e.querySelector('[data-stw="min"]');
-  if (mb) { mb.textContent = n.small ? "▭" : "–"; mb.title = L("收起为竖线，点击展开", "Collapse to a vertical line; click to open"); }
+  if (mb) { mb.textContent = n.small ? "▭" : "–"; mb.title = L("最小化为竖线（Alt+Shift+M），点击展开", "Minimize (Alt+Shift+M); click to open"); }
 }
 function stSummaryData(n) {
   if (n.file) return {title: n.title, summary: n.file.path, excerpts: []};
@@ -2832,10 +3353,12 @@ function stFoldSet(ws, mark) {                      // fold these windows and re
 }
 function stFoldAll() { stFoldSet(stWins(), "foldAllIds"); }   // − on the top bar: every window to its line, and again to open them all back
 function stSetProjectChatsFolded(project, folded) {
-  const category = 'pj:' + project;
-  for (const w of stWins()) {
-    if (w.managerProject || w.key?.startsWith('chat:pm-') || w.pad || w.memo || w.file || w.knowledge
-      || stGroupOf(w)?.id !== category) continue;
+  for (const w of stCategoryChats('pj:' + project)) {
+    if (folded && (w.run || stBusy(w) || stChatHasMark(w))) {
+      w.managerFoldManaged = true;
+      if (w.par && !w.small) { w.tidyLinear = true; delete w.branchDocked; }
+      continue;
+    }
     if (!!w.small !== folded) stKidKeep(w, folded);
     w.managerFoldManaged = true;
     w.small = folded;
@@ -2851,7 +3374,15 @@ function stSetProjectChatsFolded(project, folded) {
 function stFoldCat(id) {                            // − before a category's name: just that category
   ST.foldCatIds ||= {};
   const k = "_fc"; ST[k] = ST.foldCatIds[id];
-  stFoldSet(stWins().filter((w) => stGroupOf(w)?.id === id), k);
+  const wins = stWins().filter(w => stGroupOf(w)?.id === id);
+  const arena = wins.some(w => !w.mini && !w.small) && document.querySelector("#starena");
+  const left = arena && arena.scrollLeft;
+  if (arena) {
+    stNavigationStop();
+    ST.spaceRight = Math.max(ST.spaceRight || 0, left + arena.clientWidth);
+  }
+  stFoldSet(wins, k);
+  if (arena) arena.scrollTo({left, behavior: "instant"});
   if (ST[k]) ST.foldCatIds[id] = ST[k]; else delete ST.foldCatIds[id];
   delete ST[k]; stMap();
 }
@@ -2865,10 +3396,17 @@ function stMini(n, on) { // Preserve saved geometry; collapsed layout uses only 
   else delete n.small;
   stRender(); stSave(); stMap();
 }
+function stConversationWindow(n) {
+  return n.type === "win" && !n.file && !n.pad && !n.memo && !n.knowledge;
+}
+function stCloseMapChat(id) {
+  const chat = ST.nodes.find(n => n.id === id && stConversationWindow(n));
+  if (chat) stClose(chat);
+}
 function stClose(n, options = {}) {
   if (n.file && !stFileCanClose(n)) return;
-  if (ST.positionMarks && stMarkChat(n)) {
-    stMarkAssignChatKey(n, n.key || n.el?.querySelector('iframe')?.contentWindow?.S?.chat);
+  for (const mark of Object.values(ST.positionMarks || {})) {
+    if (stMarkNode(mark) === n) stDeleteMark(mark, false);
   }
   if (n.managerProject) stPmOffSet(n.managerProject, true);
   if (n.pad) { stPadOut(); store.set("pga_pad_off", "1"); }
@@ -2891,7 +3429,7 @@ function stClose(n, options = {}) {
   }
   ST.stageOpen?.delete(n.id);
   if (ST.focus === n.id) ST.focus = children[0]?.id || stWins()[0]?.id || null;
-  const frame = n.el?.querySelector?.('iframe');
+  const frame = n.el?.querySelector?.('iframe') || n.el?.querySelector?.('.stloading');
   if (frame) { clearTimeout(frame._pgaWatch); stFrame.pending?.delete(frame); }
   if (typeof window !== 'undefined') window.pgCancelRestore?.(n);
   if (!options.deferRender) { stRender(); stSave(); stContexts(); }
@@ -2930,7 +3468,7 @@ function stMax(n, on, ratio) { // Enlarge the existing frame without reloading i
 const ST_DBL = 0.5, ST_TRI = 0.9;
 let stSizeTimer = null;
 function stClickSize(n, e, sel) {
-  if (e.detail < 2 || e.detail > 3 || n.mini) return;
+  if (e.shiftKey || e.detail < 2 || e.detail > 3 || n.mini) return;
   if (e.detail === 2) { n.lastDoubleClickAt = n.lastUsedAt = Date.now(); stSave(); }
   clearTimeout(stSizeTimer);
   sel?.removeAllRanges();
@@ -2967,10 +3505,10 @@ async function stRepairBranchKeys() {
   } finally { ST.branchKeysRepairing = false; }
 }
 setInterval(() => {                               // a new conversation in a window gets its key once you send; titles follow
-  if (S.view !== 'stage' || S.stageMotion) return;
+  if (S.view !== 'stage' || S.stageMotion || globalThis.liveInputDelay?.()) return;
   if (!ST.branchKeysReady || stWins().some(n => n.par && !n.branchKey)) { stRepairBranchKeys(); return; }
   for (const n of ST.nodes.filter((x) => x.type === "win")) {
-    const el = document.querySelector(`.stnode[data-nid="${n.id}"]`), f = el?.querySelector("iframe"); let k = null; try { k = f?.contentWindow?.S?.chat || null; } catch {}
+    const el = n.el, f = el?.querySelector("iframe[src]"); let k = null; try { const raw = f?.contentWindow?.S?.chat || null; k = raw && typeof unifiedFeedKey === "function" ? unifiedFeedKey(raw) : raw; } catch {}
     if (typeof readingRepairNode === 'function') readingRepairNode(n);
     if (n.readingKey && k && k !== n.readingKey) { if (f.contentWindow?.S?.booted) stFrame(n, el); continue; }
     if (n.par && n.branchKey && k && k !== n.branchKey) { n.key = n.branchKey; stFrame(n, el); continue; }
@@ -3061,6 +3599,7 @@ window.stPanStart = stPanStart; window.stPanMove = stPanMove; window.stPanEnd = 
 function stMiddlePanBind(surface, frame = null) {
   if (surface._pgaMiddlePanBound) return;
   surface._pgaMiddlePanBound = true;
+  if (frame) surface.addEventListener('keydown', e => stOverviewKey(e, frame.closest('.stnode')?.dataset.nid), true);
   const doc = surface.ownerDocument || surface, view = doc.defaultView;
   const stop = e => { e.preventDefault(); e.stopImmediatePropagation(); };
   const finish = (cancelled = false, event = null) => {
@@ -3149,7 +3688,7 @@ function stToggleComposerFocus(leave = false) {
 
 // Handle assigned numbers before a child page handles the same key as selection.
 function stAssignedMarkKey(e) {
-  if (!/^[1-9]$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
+  if (!/^[1-5]$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
       e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
   const target = e.composedPath()[0];
   if (target.isContentEditable || target.closest?.('textarea:not([readonly]), input:not([readonly]), select, [role="textbox"]:not([aria-readonly="true"]), [role="dialog"], dialog')) return;
@@ -3159,7 +3698,7 @@ function stAssignedMarkKey(e) {
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.repeat) return;
   if (ST.overview) stDockCancel();
-  stReturnToMark(mark);
+  stReturnToMark(mark, undefined, true);
 }
 // AppKit handles modifier-only gestures for native windows. Browsers deliver DOM key events.
 function stBindComposerToggle(doc, frame) {
@@ -3175,7 +3714,7 @@ function stBindComposerToggle(doc, frame) {
   let ready = false;
   const reset = () => { ready = false; };
   const modifier = e => e.key === 'Control' || e.key === 'Shift';
-  doc.addEventListener('keydown', e => {
+  doc.defaultView.addEventListener('keydown', e => {
     if (!e.repeat) ready = modifier(e) && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && !e.isComposing;
   }, true);
   doc.addEventListener('keyup', e => {
@@ -3188,14 +3727,33 @@ function stBindComposerToggle(doc, frame) {
   doc.addEventListener('compositionstart', reset, true);
 }
 
+function stMinimizeKey(e, frame) {
+  if (e.code !== 'KeyM' || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey ||
+      e.defaultPrevented || e.isComposing || S.view !== 'stage' || ST.drag || ST.overview?.dock.reorder) return;
+  const target = e.target;
+  if (target.closest?.('[role="dialog"], dialog')) return;
+  const id = target.closest?.('[data-dock-pick]')?.dataset.dockPick || ST.overview?.dock.selectedId ||
+    (frame?.closest('.stnode') || target.closest?.('.stnode'))?.dataset.nid || ST.focus;
+  const n = ST.nodes.find(w => w.type === 'win' && w.id === id);
+  if (!n) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (e.repeat || n.small) return;
+  stMini(n, true);
+  ST.overview?.dock.bars.find(b => b.n === n)?.bar.classList.add('is-folded');
+}
+
 // Right-button drag pans the canvas; holding right also modifies the wheel.
 // Delay context menus until release on platforms that dispatch them on mouse-down.
 function stRightPanBind(surface, frame = null, accepts = () => true) {
   if (surface._pgaRightPanBound) return;
   surface._pgaRightPanBound = true;
   const doc = surface.ownerDocument || surface, view = doc.defaultView;
+  view.addEventListener('keydown', e => stMinimizeKey(e, frame), true);
   view.addEventListener('keydown', stAssignedMarkKey, true);
+  view.addEventListener('wheel', e => window.stPinWheel?.(e, frame), {capture:true, passive:false});
   stBindComposerToggle(doc, frame);
+  view.addEventListener('keydown', e => window.stPinKey?.(e, frame), true);
   const managerTarget = target => doc.documentElement.classList.contains?.('pmworkspace')
     || frame?.closest?.('.st-manager-page') || target.closest?.('.st-manager-page, [data-stw="manager"], #stpmopen, #managerPanel');
   const stopEvent = e => { e.preventDefault(); e.stopImmediatePropagation(); };
@@ -3265,7 +3823,7 @@ function stRightPanBind(surface, frame = null, accepts = () => true) {
   doc.addEventListener('pointercancel', e => { if (ST.rightPan?.id === e.pointerId) finish(true); }, true);
   doc.addEventListener('lostpointercapture', e => { if (ST.rightPan?.capture === e.target) finish(true); }, true);
   doc.addEventListener('keydown', e => {
-    if (/^[0-9 ]$|^Arrow(Left|Right|Up|Down)$/.test(e.key)) { stPositionMarkKey(e, frame); return; }
+    if (/^[0-5 ]$|^Arrow(Left|Right|Up|Down)$/.test(e.key)) { stPositionMarkKey(e, frame); return; }
     if (ST.selectedMark) stSelectMark(null);
     if (e.key === 'Escape' && ST.rightPan) { finish(true); stopEvent(e); }
   }, true);
@@ -3296,9 +3854,12 @@ function stFoldPick(recent = new Map(recentItems().map(x => [x.item, x]))) {
   const groups = new Map(), folded = new Set(), count = new Map();
   for (const w of stWins()) if (stFoldable(w)) { const id = stGroupOf(w)?.id || ''; if (!groups.has(id)) groups.set(id, []); groups.get(id).push(w); }
   for (const [id, ws] of groups) {
-    const open = ws.filter(w => !w.small && !w.managerProject && !w.key?.startsWith('chat:pm-'));
+    const open = ws.filter(w => !w.small && !w.tidyDocument && !w.managerProject && !w.key?.startsWith('chat:pm-'));
     open.sort((a,b) => Number(b.id === ST.focus) - Number(a.id === ST.focus) || time(b) - time(a));
-    for (const w of open.slice(ST_KEEP)) { if (w.managerFoldManaged) continue; folded.add(w.id); count.set(id, (count.get(id) || 0) + 1); }
+    for (const w of open.slice(ST_KEEP)) {
+      if (w.managerFoldManaged || (w.run || (w.tidyLinear && stChatHasMark(w)))) continue;
+      folded.add(w.id); count.set(id, (count.get(id) || 0) + 1);
+    }
   }
   return { folded, count, total: new Map([...groups].map(([id, ws]) => [id, ws.length])) };
 }
@@ -3311,9 +3872,17 @@ function stMapCategoryOrder(wins, recent) {
     if (!order.has(id)) order.set(id, order.size);
     times.set(id, Math.max(times.get(id) || 0, at));
   };
-  for (const w of wins) { add(w, Math.max(w.runAt || 0, w.completedAt || 0, Date.parse(recent?.get(w.key)?.last || '') || 0)); const id = stGroupOf(w)?.id || ''; opened.set(id, Math.max(opened.get(id) || 0, w.openedAt || 0)); }
+  const canonical = typeof unifiedFeedKey === "function" ? unifiedFeedKey : key => key;
+  const byKey = new Map();
+  for (const w of wins) {
+    const key = canonical(w.key);
+    if (!byKey.has(key)) byKey.set(key, w);
+    add(w, Math.max(w.runAt || 0, w.completedAt || 0, Date.parse(recent?.get(w.key)?.last || '') || 0));
+    const id = stGroupOf(w)?.id || '';
+    opened.set(id, Math.max(opened.get(id) || 0, w.openedAt || 0));
+  }
   for (const [key, item] of recent || []) {
-    const w = wins.find(w => w.key === key) || {key, type: 'win'};
+    const w = byKey.get(canonical(key)) || {key, type: 'win'};
     add(w, Date.parse(item.last || '') || 0);
   }
   // A category nobody has talked in yet (one just made) ranks by when it was opened.
@@ -3373,8 +3942,7 @@ function stMapSelection(wins, recent, mode = ST.mapMode) {
   if (ST.pos) selected.sort((a, b) => { const p = ST.pos.get(a.id), q = ST.pos.get(b.id); return p.x - q.x || (p.y || 0) - (q.y || 0); });
   return { selected, collapsed, counts: pick.total, folded: pick.count };
 }
-// The bar as a picture of the stage: each column of the stage (a page, or a stack of branches) gets a slot as wide as
-// the page, in proportion; what has no slot (folded lines, a folded category, the gaps) closes up to a hairline.
+// Each visible stage column gets one equal-width navigation slot. Stacked branches share it.
 const ST_MAPGAP = 2;
 function stMapColumns(wins) {
   const cols = []; let x = 0;
@@ -3386,10 +3954,14 @@ function stMapColumns(wins) {
   return cols;
 }
 function stMapProject(cols, W) {
-  const gap = cols.length > 1 ? Math.min(ST_MAPGAP, W / cols.length / 8) : 0, total = cols.reduce((t, c) => t + c.sw, 0);
-  const k = Math.max(0, W - gap * (cols.length - 1)) / Math.max(1, total);
-  let bx = 0;
-  for (const c of cols) { c.bx = bx; c.bw = c.sw * k; bx += c.bw + gap; }
+  const count = cols.length;
+  if (!count) return cols;
+  const gap = count > 1 ? Math.min(ST_MAPGAP, W / count / 8) : 0;
+  const width = (W - gap * (count - 1)) / count;
+  cols.forEach((col, index) => {
+    col.bx = index * (width + gap);
+    col.bw = width;
+  });
   return cols;
 }
 // A point of the stage on the bar, and back: in proportion inside a page; a gap between two pages, with whatever is
@@ -3419,9 +3991,15 @@ function stMapModeSet(mode) {                       // 分类 ⇄ 时间, kept a
   mode = mode === 'time' ? 'time' : 'cat';
   const anchor = stAnchor();                         // the page you are on keeps its place on the screen
   // Preserve category order and parent relationships for the way back.
-  if (mode === 'time' && ST.mapMode !== 'time') { for (const w of stWins()) w.catOrd = w.ord ?? 0; ST.mapMode = mode; stTimeSort(); }
+  if (mode === 'time' && ST.mapMode !== 'time') {
+    for (const w of stWins()) w.catOrd = w.ord ?? 0;
+    ST.timeManualOrder = false;
+    ST.mapMode = mode;
+    stTimeSort();
+  }
   if (mode === 'cat' && ST.mapMode === 'time') {
     stWins().map((w, i) => ({ w, i })).sort((a, b) => (a.w.catOrd ?? 1e6 + a.i) - (b.w.catOrd ?? 1e6 + b.i)).forEach(({ w }, k) => { w.ord = k; delete w.catOrd; });
+    ST.timeManualOrder = false;
   }
   ST.mapMode = mode;
   try { localStorage.setItem('pga_map_mode', ST.mapMode); } catch {}
@@ -3471,7 +4049,7 @@ function stToolbarVisibility(v, button, hidden) {
   button.setAttribute('aria-label', button.title);
   button.setAttribute('aria-expanded', String(!hidden));
 }
-function stMapLayout(m, v, cols = ST.mapCols || [], markCount = 0) {
+function stMapLayout(m, v, cols = ST.mapCols || []) {
   const vr = v.getBoundingClientRect();
   const centre = document.documentElement.classList.contains("file-docked") ? vr.left + vr.width / 2 : window.innerWidth / 2;
   const actions = v.querySelector('.stmapacts'), actionsWidth = actions?.getBoundingClientRect().width || 80;
@@ -3479,13 +4057,16 @@ function stMapLayout(m, v, cols = ST.mapCols || [], markCount = 0) {
   const edge = document.documentElement.classList.contains("deskapp") ? 128 : 14;
   // Settings and page selection stay at the left; everyday actions stay at the right.
   let lo = vr.left + edge + 36 + actionsWidth + 80;
-  let hi = (rightTools?.left ?? vr.left + vr.width - 14) - 40;
+  // Allow for the add control and gap (36px), the localized label, and an outer gutter.
+  const tidyWidth = v.querySelector('[data-sttidyall]')?.getBoundingClientRect().width || 80;
+  const rightInset = 36 + tidyWidth + 8;
+  let hi = (rightTools?.left ?? vr.left + vr.width - 14) - rightInset;
   const compact = hi - lo < 240;
   v.classList?.toggle('map-stacked', compact);
-  if (compact) { lo = vr.left + 78; hi = vr.left + vr.width - 40; }
+  if (compact) { lo = vr.left + 78; hi = vr.left + vr.width - rightInset; }
   // Small windows give navigation its own row instead of shrinking it to nothing.
-  const natural = cols.reduce((sum, c) => sum + c.sw / ST_WW * 96 + ST_MAPGAP, 0);
-  const width = Math.max(0, Math.min(hi - lo, 960, Math.max(natural || 48, markCount * 20)));
+  const natural = cols.length * 108 + Math.max(0, cols.length - 1) * ST_MAPGAP;
+  const width = Math.max(0, Math.min(hi - lo, natural || 48));
   const left = Math.max(lo, Math.min(hi - width, centre - width / 2));
   m.style.width = width + "px";
   m.style.left = (left - vr.left) + "px";
@@ -3493,17 +4074,26 @@ function stMapLayout(m, v, cols = ST.mapCols || [], markCount = 0) {
   if (actions) actions.style.left = (edge + 36) + "px";
 }
 const ST_MAPFOLD = 16;
-const ST_MAPCTL = '[data-stmark], .stcategoryrow, [data-stmapmode], [data-stcatopen], [data-stfoldall], [data-stcatfold], [data-pjcategory], [data-pjnew], [data-pjmap], [data-stgroupfold], [data-stgroupsolo]';   // the bar's own controls: a press there is not a jump
-function stMapBackgroundRuns(visible, wins, live) {
-  const shown = new Set(visible.map(w => w.key));
-  const keys = new Set(wins.filter(w => w.run && w.key).map(w => w.key));
-  for (const [key, row] of live || []) if (row.running) keys.add(key);
-  return [...keys].filter(key => !shown.has(key));
+const ST_MAPCTL = '[data-stchatclose], [data-stmark], .stcategoryrow, [data-stmapmode], [data-stcatopen], [data-stfoldall], [data-sttidyall], [data-stcatfold], [data-pjcategory], [data-pjnew], [data-pjmap], [data-stgroupfold], [data-stgroupsolo]';   // the bar's own controls: a press there is not a jump
+function stMapRunningTasks(wins, live = []) {
+  const tasks = [...live];
+  const represented = new Set(live.flatMap(t => [t.key, t.feed]));
+  for (const w of wins) {
+    if (!w.run || !w.key || represented.has(unifiedFeedKey(w.key))) continue;
+    tasks.push({key:w.key, at:w.runAt, title:w.title});
+    represented.add(w.key);
+  }
+  return tasks.sort((a, b) => (a.at || Infinity) - (b.at || Infinity));
+}
+function stRunClocks(tasks, titleFor, {timerClass = "st-run-time", showCount = tasks.length > 1} = {}) {
+  const count = showCount ? `<strong>${tasks.length}</strong> ` : '';
+  return count + tasks.filter(t => Number.isFinite(t.at) && t.at > 0).slice(0, 2).map(t =>
+    `<b class="${timerClass}" data-runat="${t.at}" title="${esc(t.title || titleFor(t.key))}">${stDur(Date.now() - t.at)}</b>`).join(' ');
 }
 function stMap() {                                 // the minimap: every part of the row in miniature, and the part you see
   const a = $("#starena"), v = $("#vStage"); if (!a || !v || S.view !== "stage") return;
   let m = $("#stmap");
-  if (!m) { v.insertAdjacentHTML("beforeend", `<div class="stmap" id="stmap"><div class="stmi" id="stmi"></div><div class="stmv" id="stmv"></div></div><button class="stlbar" id="stlbar" aria-controls="stlist" aria-expanded="${!!ST.listOpen}" aria-label="${L('设置与历史','Settings and history')}" title="${L('设置与历史','Settings and history')}">⚙</button><span class="stmapacts"><button type="button" class="stb stmapbtn" data-sttoolbar-toggle aria-controls="stmap stbar stlbar stpgb"></button><button class="stb stmapbtn stpgb" id="stpgb" data-pgopen title="${L("页面：整个台面的快照，保存、切换、管理", "Pages: snapshots of the whole stage — save, switch, manage")}"></button><button type="button" class="stb stmapbtn" data-stmapposition aria-label="${L('导航条移到底部', 'Move navigation to bottom')}">↓</button><button type="button" class="stb stmapbtn" id="stmarkdelete" hidden></button><details class="stbackgroundruns" hidden><summary></summary><div></div></details></span><div class="stmtip" id="stmtip" hidden></div>`); m = $("#stmap");
+  if (!m) { v.insertAdjacentHTML("beforeend", `<div class="stmap" id="stmap"><div class="stmi" id="stmi"></div><div class="stmv" id="stmv"></div></div><button class="stlbar" id="stlbar" type="button" aria-controls="clist" aria-expanded="${conversationSidebar.stageOpen}" aria-label="${L('所有会话','All chats')}" title="${L('所有会话','All chats')}">☰</button><span class="stmapacts"><button type="button" class="stb stmapbtn" data-sttoolbar-toggle aria-controls="stmap stbar stlbar stpgb"></button><button class="stb stmapbtn stpgb" id="stpgb" data-pgopen title="${L("页面：整个台面的快照，保存、切换、管理", "Pages: snapshots of the whole stage — save, switch, manage")}"></button><button type="button" class="stb stmapbtn" data-stmapposition aria-label="${L('导航条移到底部', 'Move navigation to bottom')}">↓</button><button type="button" class="stb stmapbtn" id="stmarkdelete" hidden></button></span><div class="stmtip" id="stmtip" hidden></div>`); m = $("#stmap");
     v.querySelector('#stmarkdelete').addEventListener('click', stDeleteSelectedMark);
     const toggle = v.querySelector('[data-sttoolbar-toggle]');
     stToolbarVisibility(v, toggle, store.get('pga_stage_toolbar_hidden') === '1');
@@ -3511,15 +4101,15 @@ function stMap() {                                 // the minimap: every part of
       const hidden = !v.classList.contains('toolbar-hidden');
       if (hidden) {
         stMapHideTip();
-        v.querySelector('.stbackgroundruns').open = false;
-        if (ST.listOpen) stDropToggle(false);
+        window.pgaNotifications?.close?.();
+        if (conversationSidebar.stageOpen) conversationSidebar.toggle(false);
       }
       stToolbarVisibility(v, toggle, hidden);
       store.set('pga_stage_toolbar_hidden', hidden ? '1' : '0');
     });
     m.addEventListener('click', e => {
       const button = e.target.closest('[data-stmark]');
-      if (button) { e.stopPropagation(); stReturnToMark(ST.positionMarks[button.dataset.stmark]); }
+      if (button) { e.stopPropagation(); stReturnToMark(ST.positionMarks[button.dataset.stmark], undefined, true); }
     });
     m.addEventListener("pointerleave", () => { $("#stmtip").hidden = true; ST.mapHover = null; });
     m.addEventListener("wheel", (e) => {              // the wheel over the map: one page along per notch, faster as it spins
@@ -3536,65 +4126,43 @@ function stMap() {                                 // the minimap: every part of
       const hit = stMapHit(e.clientX, e.clientY)?.w;
       if (hit) stMapNavigate(hit.id);
     }; m.addEventListener("pointerup", end); m.addEventListener("pointercancel", end);
-    v.querySelector(".stbackgroundruns").addEventListener("click", e => {
-      const button = e.target.closest("[data-running-key]");
-      if (button) { e.currentTarget.open = false; stOpen(button.dataset.runningKey); }
-    });
     window.pgBtn?.(); }
-  stPanelTools();
-  // Restore the pre-October-30 top bar: map and tools are separate stage children.
   stMapPositionApply(v);
-  const settingsButton = $("#stlbar"); if (settingsButton) {
-    settingsButton.textContent = "⚙";
-    settingsButton.title = L("设置与历史", "Settings and history");
-    settingsButton.setAttribute("aria-label", settingsButton.title);
-    settingsButton.setAttribute("aria-controls", "stlist");
-    settingsButton.setAttribute("aria-expanded", String(!!ST.listOpen));
-  }
   for (const control of [v.querySelector(".stmapacts"), m, $("#stbar")])
     if (control && control.parentElement !== v) v.appendChild(control);
   $("#sttoolbar")?.remove();
   const recent = new Map(recentItems().map(x => [x.item, x]));
   const stageWins = stWins();
-  const selection = stMapSelection(stageWins, recent);
+  const selection = stMapSelection(stageWins.filter(w => !w.screenPin && !stGroupHidden(w)), recent);
   ST.mapWins = selection.selected;                   // only what stands open on the stage has a slot, in the stage's order
   window.stPmUpdateProjects?.(stageWins, ST.mapWins, recent);
   const chats = new Map((S.chats || []).map(c => [c.key, c]));
   const titles = new Map();
   for (const n of ST.nodes) if (n.key && n.title && !titles.has(n.key)) titles.set(n.key, n.title);
-  const titleFor = key => key ? recent.get(key)?.title || chats.get(key)?.title || titles.get(key) || key : L("新对话", "New chat");
-  const background = stMapBackgroundRuns(ST.mapWins, stWins(), ST.liveByKey);
-  const indicator = v.querySelector(".stbackgroundruns");
-  if (indicator) {
-    indicator.hidden = !background.length;
-    if (!background.length) indicator.open = false;
-    else {
-      indicator.querySelector("summary").textContent = L("运行中 ", "Running ") + background.length;
-      const menu = indicator.querySelector("div");
-      const items = background.map(key => `<button type="button" data-running-key="${esc(key)}">${esc(titleFor(key))}</button>`).join("");
-      if (menu._items !== items) { menu.innerHTML = items; menu._items = items; }
-    }
-  }
+  const shortTitle = value => {
+    const full = String(value || '').trim();
+    const topic = full.replace(/^(?:我们来讨论一下|我想了解一下|请帮我|现在尝试|请尝试)[，：、:\s]*/u, '');
+    return topic.replace(/[。！？]+$/u, '').trim() || full;
+  };
+  const titleFor = key => !key ? L("新对话", "New chat") : (typeof isQaFeed === "function" && isQaFeed(key)) ? stTitle(key) : (recent.get(key)?.title || chats.get(key)?.title || titles.get(key) || stTitle(key));
+  const tasks = stMapRunningTasks(stageWins, ST.runningTasks);
+  window.pgaNotifications?.setRunning?.(tasks.map(t => ({
+    key: t.feed || t.key,
+    title: t.title || titleFor(t.key),
+    at: t.at
+  })));
+  const SS = stStat();
+  const captions = new Map(ST.mapWins.map(w => {
+    const feed = typeof isQaFeed === "function" && isQaFeed(w.key);
+    const running = SS.get(w.id)?.run;
+    const draft = !w.pad && !w.memo && !w.knowledge && !running && !feed ? stDraft(w) : "";
+    const task = running && !feed && ST.tasksByChat?.get(unifiedFeedKey(w.key))?.[0];
+    const title = feed ? stTitle(w.key) : running ? (task?.title || stNodeTitle(w)) : w.file ? w.title : w.memo ? memoNodeTitle(w) : titleFor(w.key);
+    return [w.id, {draft, title, label: feed ? title : running ? shortTitle(title) : w.file || w.memo ? title : draft || shortTitle(title)}];
+  }));
   const cols = stMapColumns(ST.mapWins);
   const marks = Object.values(ST.positionMarks || {});
-  const targets = new Map();
-  for (const mark of marks) {
-    const n = stMarkNode(mark);
-    let slot = stMarkSlot(n);
-    const folded = n && (!slot || n.small || n.mini || slot.tab || ST.foldPositions?.has(n.id));
-    if (n) {
-      for (const parent of stMarkAncestors(n)) {
-        if (slot) break;
-        slot = stMarkSlot(parent);
-      }
-      mark.key ||= n.key;
-      mark.id = n.id; mark.page = PG.cur;
-      if (slot) { mark.x = slot.x + slot.w / 2; mark.y = slot.y; }
-    }
-    targets.set(mark, {n, slot, folded});
-  }
-  if (marks.length) { stNumberAutoMarks(marks, targets); stSavePositionMarks(); }
-  stMapLayout(m, v, cols, marks.length);
+  stMapLayout(m, v, cols);
   const W = m.clientWidth || 1, k = 1, H = m.clientHeight || 30;   // slots are placed in the bar's own pixels
   ST.mapCols = stMapProject(cols, W);
   ST.mapPos = new Map();
@@ -3604,45 +4172,41 @@ function stMap() {                                 // the minimap: every part of
   const box = (x, w, cls, title = "") => `<i class="${cls}" style="left:${(x * k).toFixed(1)}px;width:${Math.max(2, w * k).toFixed(1)}px" title="${esc(title)}"></i>`;
 
   let h = "";
-  // Spread nearby labels just enough to keep each number individually clickable.
-  // Marks on another saved page sit at the right end until that page is opened.
-  let foldedHtml = '';
-  const foldedLabels = [];
   const labels = marks.map(mark => {
-    const {n, slot, folded} = targets.get(mark);
+    const n = stMarkNode(mark);
+    let slot = stMarkSlot(n);
+    if (n) {
+      for (const parent of stMarkAncestors(n)) {
+        if (slot) break;
+        slot = stMarkSlot(parent);
+      }
+      mark.key ||= n.key;
+      mark.id = n.id; mark.page = PG.cur;
+      if (slot) { mark.x = slot.x + slot.w / 2; mark.y = slot.y; }
+    }
     const elsewhere = mark.page !== PG.cur;
-    const closed = !n && !elsewhere;
     const mapSlot = n && ST.mapPos.get(n.id);
     const x = elsewhere ? W : mapSlot ? mapSlot.x + mapSlot.w / 2 : stMapX(mark.x);
-    const title = L(`对话标记 ${mark.digit}`, `Conversation mark ${mark.digit}`) + ' · ' +
-      (n ? stNodeTitle(n) : mark.title) + (closed ? L(' · 点击重新打开', ' · Click to reopen') : '');
-    if (slot && folded) {
-      // Neighbouring folded lines can be narrower than a number. Stagger their buttons.
-      let y = slot.y;
-      while (foldedLabels.some(p => Math.abs(p.x - mark.x) < 20 && Math.abs(p.y - y) < 16)) y += 16;
-      foldedLabels.push({x:mark.x, y});
-      foldedHtml += `<button type="button" class="st-fold-mark" data-stfoldmark="${mark.digit}" title="${esc(title)}" aria-label="${esc(title)}" style="left:${mark.x}px;top:${y}px">${mark.digit}</button>`;
-    }
-    return {digit:mark.digit, x, title, closed};
-  }).sort((a, b) => a.x - b.x || Number(a.digit) - Number(b.digit));
-  let foldedLayer = $('#stfoldmarks');
-  if (foldedHtml && !foldedLayer) {
-    $('#stbars').insertAdjacentHTML('beforeend', '<div id="stfoldmarks"></div>');
-    foldedLayer = $('#stfoldmarks');
+    return {mark, n, x};
+  }).sort((a, b) => a.x - b.x || stMarkOrder(a.mark, b.mark) || Number(a.mark.digit) - Number(b.mark.digit));
+  if (labels.length) { stNumberAutoMarks(labels); stSavePositionMarks(); }
+  const marksByNode = new Map();
+  for (const {mark, n} of labels) {
+    if (!n) continue;
+    if (!marksByNode.has(n.id)) marksByNode.set(n.id, []);
+    marksByNode.get(n.id).push(mark);
   }
-  if (foldedLayer && foldedLayer._html !== foldedHtml) {
-    foldedLayer.innerHTML = foldedHtml; foldedLayer._html = foldedHtml;
-  }
-  const step = Math.min(20, W / Math.max(1, labels.length));
-  let next = step / 2;
-  for (const [i, label] of labels.entries()) {
-    const right = W - (labels.length - i - 0.5) * step;
-    const left = Math.max(next, Math.min(label.x, right));
-    next = left + step;
-    h += `<button type="button" class="st-position-mark${label.closed ? ' closed' : ''}" data-stmark="${label.digit}" title="${esc(label.title)}" aria-label="${esc(label.title)}" style="left:${left}px;width:${step}px">${label.digit}</button>`;
+  const annotations = typeof stMarks === 'function' ? stMarks() : {};
+  for (const w of stageWins) {
+    const badge = w.el?.querySelector('.stwh .st-chat-mark');
+    if (!badge) continue;
+    const values = (marksByNode.get(w.id) || []).map(mark => mark.digit);
+    if (annotations[w.key]?.mark) values.push(annotations[w.key].mark);
+    const label = values.join(' · ');
+    if (badge.textContent !== label) { badge.textContent = label; badge.title = label; }
   }
   const SEQ = stTalkOrder(ST.mapWins, recent); ST.seq = SEQ;
-  const SS = stStat(), IH = Math.max(1, $("#stmi")?.clientHeight || H - 8), fitted = new Set(), lifted = new Map();   // a branch's band too thin for a line of text: its stack gets one label, over its whole height
+  const IH = Math.max(1, $("#stmi")?.clientHeight || H - 8), fitted = new Set(), lifted = new Map();   // a branch's band too thin for a line of text: its stack gets one label, over its whole height
   for (const w of ST.mapWins) { const p = ST.mapPos.get(w.id); if (!p) continue; const g = stGroupOf(w), s = SS.get(w.id);
     if (w._mapCategory) {
       const cat = w._mapCategory;
@@ -3652,22 +4216,45 @@ function stMap() {                                 // the minimap: every part of
     const band = stMapBand(p), bh = band.height * IH, fits = !p.kid || bh >= 9;
     if (p.kid) h += `<span class="mbranch" style="top:${band.top * 100}%;height:${band.height * 100}%">`;
     h += box(p.x, p.w, (p.tab ? "mtab" : w.mini ? "mmini" : "mpage") + (w.id === ST.focus ? " on" : "") + (g ? " mws" : "") + (s?.run ? " run" : ""), (w.pad ? L("计划", "Plans") : w.knowledge ? knowledgeTitle(w) : w.memo ? memoNodeTitle(w) : w.file ? w.title : titleFor(w.key)) + (g ? " · " + g.name : "")).replace("style=\"", g ? `style="--wc:${g.c};` : "style=\"");
-    const dr = !w.pad && !w.memo && !w.knowledge && !s?.run ? stDraft(w) : "";
+    const badges = w.small || w.mini ? [] : marksByNode.get(w.id) || [];
+    const prefixWidth = Math.min(p.w, badges.length * 15);
+    const closeWidth = !w.small && !w.mini && !w.file && !w.pad && !w.memo && !w.knowledge ? Math.min(14, p.w / 2) : 0;
+    const textX = p.x + prefixWidth, textWidth = Math.max(0, p.w - prefixWidth - closeWidth);
+    if (prefixWidth) {
+      const buttons = badges.map(mark => `<button type="button" data-stmark="${mark.digit}" aria-label="${esc(L('标记 ', 'Mark ') + mark.digit + ' · ' + stNodeTitle(w))}">${mark.digit}</button>`).join('');
+      h += `<span class="stmarkprefix" style="left:${p.x}px;width:${prefixWidth}px">${buttons}</span>`;
+    }
+    const {draft: dr, label, title: capTitle} = captions.get(w.id);
     let lab = "";
-    if (dr) lab = `<span class="mdraft" style="left:${(p.x * k).toFixed(1)}px;width:${Math.max(0, p.w * k).toFixed(1)}px" title="${esc(dr)}">${esc(dr.slice(0, 120))}</span>`;
+    if (dr) lab = `<span class="mdraft" style="left:${textX.toFixed(1)}px;width:${textWidth.toFixed(1)}px" title="${esc(dr)}">${esc(dr.slice(0, 120))}</span>`;
     if (!dr && !s?.run && !s?.num && !w.pad && !w.mini && w.key) { const it = recent.get(w.key), tt = titleFor(w.key) + (it?.last ? " · " + ago(it.last) : "") + (w.completedAt ? " · " + L("完成 ", "Done ") + stCompletionTime(w.completedAt) : "");   // the finish time lives in the tooltip: on the map it sat on top of the title
-      lab = `<span class="mdraft mlabel" style="left:${(p.x * k).toFixed(1)}px;width:${Math.max(0, p.w * k).toFixed(1)}px" title="${esc(tt)}">${esc(tt)}</span>`; }
+      lab = `<span class="mdraft mlabel" style="left:${textX.toFixed(1)}px;width:${textWidth.toFixed(1)}px" title="${esc(tt)}">${esc(label)}</span>`; }
     if (w.memo || w.file) {
       const title = w.file ? `▤ ${w.title}` : memoNodeTitle(w);
-      lab = `<span class="mdraft mlabel" style="left:${(p.x * k).toFixed(1)}px;width:${Math.max(0, p.w * k).toFixed(1)}px" title="${esc(title)}">${esc(title)}</span>`;
+      lab = `<span class="mdraft mlabel" style="left:${textX.toFixed(1)}px;width:${textWidth.toFixed(1)}px" title="${esc(title)}">${esc(title)}</span>`;
     }
+    if (prefixWidth && lab) lab = lab.replace('style="', 'style="padding-left:2px;');
     if (w.small && !dr) lab = "";                     // a folded sliver is too narrow for its title: the tooltip has it
     if (lab && w.id === ST.focus) lab = lab.replace('class="mdraft', 'class="mdraft page-focused');
-    if (lab && fits) { h += p.kid ? lab.replace("style=\"", `style="--bh:${bh.toFixed(1)}px;`) : lab; if (p.kid) fitted.add(p.x); }
-    else if (lab) { const r = (dr ? 2 : 0) + (w.id === ST.focus ? 1 : 0), o = lifted.get(p.x); if (!o || r > o.r) lifted.set(p.x, { r, lab }); }   // what you are typing first, then the one you are on
-    if (s?.run && s.at) h += `<b class="mtime" data-runat="${s.at}" style="left:${((p.x + p.w / 2) * k).toFixed(1)}px">${stDur(Date.now() - s.at)}</b>`;
-    const q = SEQ.get(w.id); if (q && !p.kid && ST.mapMode !== "time") h += `<b class="mseq${q.seq === 1 ? " last" : ""}" style="left:${(p.x * k + 2).toFixed(1)}px">${q.seq}</b>`;   // the order you talked to them: 1 the latest
-    if (s?.num) h += `<b class="mnum" style="left:${((p.x + p.w / 2) * k).toFixed(1)}px">${s.num}</b>`;   // done, not seen yet: 1 the latest
+    if (!closeWidth && lab && fits) { h += p.kid ? lab.replace("style=\"", `style="--bh:${bh.toFixed(1)}px;`) : lab; if (p.kid) fitted.add(p.x); }
+    else if (!closeWidth && lab) { const r = (dr ? 2 : 0) + (w.id === ST.focus ? 1 : 0), o = lifted.get(p.x); if (!o || r > o.r) lifted.set(p.x, { r, lab }); }   // what you are typing first, then the one you are on
+    const q = SEQ.get(w.id);
+    const showSequence = q && !prefixWidth && !w.small && !w.mini && !p.kid && ST.mapMode !== "time";
+    if (!closeWidth && textWidth > 0 && s?.run) {
+      h += `<span class="mrunlabel${showSequence ? ' numbered' : ''}" style="left:${textX.toFixed(1)}px;width:${textWidth.toFixed(1)}px" title="${esc(capTitle || label)}"><span>${esc(label)}</span></span>`;
+    }
+    if (!closeWidth && showSequence) h += `<b class="mseq${q.seq === 1 ? " last" : ""}" style="left:${(p.x * k + 2).toFixed(1)}px">${q.seq}</b>`;   // the order you talked to them: 1 the latest
+    if (!closeWidth && textWidth > 0 && s?.num) h += `<b class="mnum" style="max-width:${textWidth}px;min-width:0;overflow:hidden;box-sizing:border-box;left:${(textX + textWidth / 2).toFixed(1)}px">${s.num}</b>`;   // done, not seen yet: 1 the latest
+    if (closeWidth) {
+      const tip = esc(L('关闭对话窗口 · ', 'Close conversation window · ') + capTitle);
+      const caption = dr || capTitle || label;
+      const sequence = showSequence ? `<b class="mseq${q.seq === 1 ? ' last' : ''}">${q.seq}</b>` : '';
+      const unread = s?.num ? `<b class="mnum">${s.num}</b>` : '';
+      const captionHtml = s?.run
+        ? `<span class="mrunlabel"><span>${esc(caption)}</span></span>`
+        : `<span class="mdraft mlabel${w.id === ST.focus ? ' page-focused' : ''}">${esc(caption)}</span>`;
+      h += `<span class="st-chat-tab" style="left:${textX}px;width:${p.w - prefixWidth}px" title="${esc(capTitle)}">${sequence}${unread}${captionHtml}<button type="button" data-stchatclose="${esc(w.id)}" title="${tip}" aria-label="${tip}">×</button></span>`;
+    }
     if (p.kid) h += `</span>`;
   }
   for (const [x, o] of lifted) if (!fitted.has(x)) h += o.lab;
@@ -3675,7 +4262,7 @@ function stMap() {                                 // the minimap: every part of
   const under = (l, r) => { const width = (r - l) * k; return { style: `left:${(l * k).toFixed(1)}px;width:${width.toFixed(1)}px`, fit: width < 64 ? " tight" : width < 110 ? " mid" : "" }; };
   const byTime = ST.mapMode === "time";
   let row = "";
-  if (byTime) {                                     // 按时间: newest first, each slot in its category's colour; the row names the stretch of time
+  if (byTime && !ST.groupSolo) {                    // 按时间: newest first, each slot in its category's colour; the row names the stretch of time
     const now = Date.now(), ages = [];
     for (const w of ST.mapWins) { const p = ST.mapPos.get(w.id), g = stGroupOf(w), age = stMapAge(stMapTime(w, recent), now), last = ages[ages.length - 1];
       if (g) h += box(p.x + 3, p.w - 6, "mwsline", g.name).replace("style=\"", `style="--wc:${g.c};`);
@@ -3683,24 +4270,34 @@ function stMap() {                                 // the minimap: every part of
     row = ages.map((a) => { const u = under(a.l, a.r), t = L(ST_MAPAGES[a.age][1], ST_MAPAGES[a.age][2]); return `<span class="stcategory stmapage${u.fit}" style="${u.style}" title="${esc(t)}"><span>${esc(t)}</span></span>`; }).join("");
   } else {
     const bands = stMapCategoryBands(cols);
+    if (ST.groupSolo && !bands.length) {
+      const id = ST.groupSolo;
+      const name = (id.startsWith("ws:") && ST.ws?.[id.slice(3)]?.name) || id.slice(3);
+      bands.push({ id, name, c: "var(--line-3)", l: 0, r: W });
+    }
     for (const g of bands) h += box(g.l, g.r - g.l, "mwsline", g.name).replace("style=\"", `style="--wc:${g.c};`);
     row = bands.map((g) => {
       const u = under(g.l, g.r), project = g.id.startsWith('pj:');
       const name = project
-        ? `<button data-pjmap="${esc(g.id.slice(3))}">${esc(g.name)}</button>`
-        : `<span>${esc(g.name)}</span>`;
+        ? `<button data-pjmap="${esc(g.id.slice(3))}" aria-pressed="${ST.groupSolo === g.id}">${esc(g.name)}</button>`
+        : `<button data-stgroupsolo="${esc(g.id)}" aria-pressed="${ST.groupSolo === g.id}">${esc(g.name)}</button>`;
       const add = project ? `<button data-pjnew="${esc(g.id.slice(3))}" aria-label="${L('新建对话','New conversation')}" title="${L('新建对话','New conversation')}">＋</button>` : '';
-      return `<span class="pj-actions stcategory${u.fit}" style="--wc:${g.c};${u.style}"><button class="stcatmin" data-stcatfold="${esc(g.id)}" aria-label="${L('收起这个分类', 'Fold this category')}" title="${L('收起这个分类', 'Fold this category')}">－</button>${name}${add}</span>`;
+      const tidyTip = esc(L(`整理「${g.name}」的对话`, `Tidy conversations in ${g.name}`));
+      const tidy = `<button type="button" data-sttidycat="${esc(g.id)}" title="${tidyTip}" aria-label="${tidyTip}">${u.fit ? '✦' : L('整理', 'Tidy')}</button>`;
+      return `<span class="pj-actions stcategory${u.fit}" style="--wc:${g.c};${u.style}"><button class="stcatmin" data-stcatfold="${esc(g.id)}" aria-label="${L('收起这个分类', 'Fold this category')}" title="${L('收起这个分类', 'Fold this category')}">－</button>${name}${tidy}${add}</span>`;
     }).join("");
   }
   const modeTip = byTime ? L("顶部条按时间排：最近交流的在最左。点一下改回按分类", "The bar is by time, latest on the left. Click for by category") : L("顶部条按分类排。点一下改为按时间：最近交流的在最左", "The bar is by category. Click for by time, latest on the left");
   h += `<span class="stcategoryrow${byTime ? " bytime" : ""}">${row}</span><button class="stcategory-add stmapmode${byTime ? " on" : ""}" data-stmapmode="${byTime ? "cat" : "time"}" title="${modeTip}" aria-label="${modeTip}">${byTime ? L("时间", "Time") : L("分类", "Cat.")}</button>${(() => { const t = stFoldedAll() ? L('全部展开', 'Open everything') : L('全部折叠', 'Fold everything'); return `<button class="stcategory-add stfoldall${stFoldedAll() ? ' on' : ''}" data-stfoldall title="${t}" aria-label="${t}">${stFoldedAll() ? '＋' : '－'}</button>`; })()}<button class="stcategory-add" data-pjcategory title="${L('新增分区（带管理员）', 'Add a section (with its manager)')}" aria-label="${L('新增分区', 'Add section')}">＋</button>`;   // at the bar's right end
+  const tidyAllTip = L('按各分类的整理规则整理当前页面的对话', 'Apply category tidy rules to every category on this page');
+  h += `<button type="button" class="stcategory-add sttidyall" data-sttidyall title="${tidyAllTip}" aria-label="${tidyAllTip}">${L('整理全部', 'Tidy all')}</button>`;
   const inner = $("#stmi"), changed = inner._mapHTML !== h;
   if (changed && inner.querySelector(".pjrename")) return;   // a category name being typed: leave the bar as it is until you are done
   if (changed) { inner.innerHTML = h; inner._mapHTML = h; }
   if (changed || inner._mapTop !== m.offsetTop) { stCategoryPlace(inner); inner._mapTop = m.offsetTop; }
   m.dataset.k = k; m.style.setProperty("--mh", H + "px"); m.classList.toggle("bytime", byTime);
   stMapView();
+  if (typeof window !== "undefined") window.memoSyncMentions?.();
 }
 // A caption occupies one continuous stretch of the bar. Different categories
 // stacked in the same column share its caption space from left to right.
@@ -3710,7 +4307,7 @@ function stMapCategoryBands(cols) {
   for (const col of cols) {
     const categories = new Map();
     for (const w of col.wins) {
-      const group = !w.mini && !w._mapCategory && stGroupOf(w);
+      const group = !w.mini && stGroupOf(w);
       if (group) categories.set(group.id, group);
     }
     if (!categories.size) { last = null; continue; }
@@ -3899,25 +4496,36 @@ function stGlide(a, px, kind) {                      // send the stage px furthe
     stShiftStop();
     // Cancel click-navigation's native smooth scroll before taking wheel ownership.
     a.scrollTo?.({left:a.scrollLeft, behavior:"instant"});
-    m = stShiftMotion = {arena:a, kind, target:a.scrollLeft, x:a.scrollLeft, v:0, last:a.scrollLeft, direction:0, frame:0, time:0, at:stGlideLast.at, boost:0, stream:stGlideLast.stream};
+    const left = a.scrollLeft;
+    m = stShiftMotion = {arena:a, kind, target:left, x:left, v:0, last:left, direction:0, frame:0, time:0, framesSinceInput:Infinity,
+      at:stGlideLast.at, notchTarget:null, stream:stGlideLast.stream, reduced:window.matchMedia?.('(prefers-reduced-motion: reduce)')};
     $("#vStage")?.classList?.add("gliding");
   }
   if (typeof stPmUser === "function") stPmUser();
   const dir = Math.sign(px), gap = now - m.at; m.at = now;
-  // Reversal discards the old tail immediately.
-  if (dir !== m.direction) { m.target = m.x; m.v = 0; m.boost = 0; }
+  const interval = Math.max(40, stGlideFrame * 1.6);
+  // A busy first paint can delay the next input before the frame average catches up.
+  const smallDelta = Math.abs(px) <= 32;
+  const stream = gap < interval || (gap < 110 && (m.stream || (smallDelta && m.framesSinceInput <= 1)));
+  m.framesSinceInput = 0;
+  if (dir !== m.direction) { m.target = m.x; m.v = 0; }
+  else if (!stream && m.notchTarget != null) m.target = m.notchTarget;
   m.direction = dir;
-  // Trackpads send an event a frame; a slow app delivers them a frame apart all the same, so measure in frames.
-  // A busy paint can delay one trackpad event. Once a stream is established,
-  // wait for a genuine pause before magnifying a small delta into a wheel notch.
-  if (gap < Math.max(m.stream ? 110 : 40, stGlideFrame * 1.6)) {
-    if (!m.stream) { m.target -= m.boost; m.boost = 0; }
-    m.stream = true;
-  } else {
+  m.stream = stream;
+  const start = m.target, max = Math.max(0, a.scrollWidth - a.clientWidth);
+  const clamp = x => Math.max(0, Math.min(max, x));
+  m.target = clamp(start + px);
+  m.notchTarget = null;
+  if (!stream) {
+    // A small first delta may be either a notch or the start of a precision swipe.
+    // Paint its real distance now. Enlarge only if no second event confirms a stream.
     const step = Math.max(80, Math.min(140, a.clientWidth / 10));
-    m.stream = false; m.boost = Math.abs(px) < step ? dir * step - px : 0; px += m.boost;
+    if (Math.abs(px) < step) {
+      m.notchTarget = clamp(start + dir * step);
+      m.notchAt = smallDelta ? now + interval : null;
+    }
   }
-  m.target = Math.max(0, Math.min(Math.max(0, a.scrollWidth - a.clientWidth), m.target + px));
+  m.fine = stream && smallDelta;
   stGlideLast = {at:now, stream:m.stream};
   if (!m.frame) m.frame = requestAnimationFrame(stGlideStep);
   return true;
@@ -3946,16 +4554,21 @@ function stGlideStep(now) {
   const a = m.arena;
   // A click or other navigation since the last frame owns the new position.
   if (S.view !== "stage" || ST.drag || ST.pan || ST.rz || ST.branchResize || !a.isConnected || Math.abs(a.scrollLeft - m.last) > 2) { stGlideEnd(); return; }
-  m.target = Math.max(0, Math.min(Math.max(0, a.scrollWidth - a.clientWidth), m.target));
+  m.framesSinceInput++;
+  const waitingForNotch = m.notchTarget != null && m.notchAt != null && !m.reduced?.matches
+    && (now < m.notchAt || m.framesSinceInput === 1);
+  const target = Math.max(0, Math.min(a.scrollWidth - a.clientWidth,
+    waitingForNotch ? m.target : m.notchTarget ?? m.target));
   if (m.time) stGlideFrame += (Math.min(100, now - m.time) - stGlideFrame) * .3;
   const dt = (m.time ? Math.min(50, Math.max(1, now - m.time)) : 16.7) / 1000; m.time = now;
-  // Exact step of x'' = -w²(x - target) - 2w·x': stable at any frame rate, settles in ~0.3 s (a stream: ~0.13 s).
-  const w = m.stream ? 45 : 20, e0 = m.x - m.target, c = m.v + w * e0, k = Math.exp(-w * dt);
+  // Exact step of x'' = -w²(x - target) - 2w·x': stable at any frame rate, small continuous deltas follow more closely than separate wheel notches.
+  const w = m.fine ? 85 : m.stream ? 45 : 20, e0 = m.x - target, c = m.v + w * e0, k = Math.exp(-w * dt);
   let e = (e0 + c * dt) * k; m.v = (m.v - w * c * dt) * k;
-  const done = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || (Math.abs(e) < .5 && Math.abs(m.v) < 30);
+  const done = m.reduced?.matches || (!waitingForNotch && Math.abs(e) < .5 && Math.abs(m.v) < 30);
   if (done) e = 0;
-  m.x = m.target + e;
-  a.scrollLeft = m.x; m.last = a.scrollLeft; ST.movedAt = now;
+  m.x = target + e;
+  // scrollLeft can round fractional pixels. The ownership check above allows for that rounding.
+  a.scrollLeft = m.x; m.last = m.x; ST.movedAt = now;
   // Scroll listeners already batch the minimap and overlay once per frame.
   if (done) stGlideEnd(); else m.frame = requestAnimationFrame(stGlideStep);
 }
@@ -4015,7 +4628,6 @@ function stBar() {
   const bar = $("#stbar"); if (!bar) return;
   bar.innerHTML = `<span class="cvdim">${L("从接点拉线：卡片连进窗口，窗口右边连到另一个窗口左边 · 点线断开 · 放不下的收成横向标签", "Pull wires from the pins: a card into a window, one window's right into another's left · click a wire to cut it · what does not fit becomes tabs")}</span>
     <span class="grow"></span><button type="button" class="sm" data-st="refresh" aria-label="${L('刷新界面', 'Reload interface')}" title="${L('刷新界面', 'Reload interface')}"><svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.9 6.2a5.1 5.1 0 1 0 .15 3.3M13 2.7v3.7H9.3"/></svg></button><button type="button" class="sm" data-st="new"><svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10"/></svg>${L("新对话", "New chat")}</button>
-      <button type="button" class="sm" data-st="models">${L("模型与 API", "Models & API")}</button>
     <details class="stmore" id="stmore"><summary class="sm" aria-label="${L("更多工具", "More tools")}" aria-haspopup="true" aria-controls="stmoremenu" aria-expanded="false" title="${L("更多工具", "More tools")}"><svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8h.15M8 8h.15M13 8h.15" stroke-width="2.5"/></svg></summary><div class="cvpal cvmenu stmore-menu" id="stmoremenu" aria-label="${L("更多工具", "More tools")}">
       <button class="sm" data-act="tomorrowplan">${L("列明日计划", "Plan tomorrow")}</button>
       ${typeof memoBtns === "function" ? memoBtns() : ""}
@@ -4027,19 +4639,85 @@ function stBar() {
       <hr data-more-sep>
       <button class="sm strefresh-icon" data-st="refresh" aria-label="${L('刷新界面', 'Reload interface')}" title="${L("刷新界面（⌘R / Ctrl+R）", "Reload interface (⌘R / Ctrl+R)")}">↻ ${L("刷新", "Refresh")}</button>
     </div></details>`;
+  globalThis.pgaNotifications?.place("stage");
   const more = $("#stmore"), trigger = more?.querySelector("summary");
   const menu = $("#stmoremenu"), allMemos = menu?.querySelector('[data-memo="list"]'), netTest = menu?.querySelector("[data-nettest]");
   if (allMemos) allMemos.textContent = `📝 ${L("所有备忘", "All memos")}`;
   if (netTest) { netTest.textContent = `🌐 ${L("网络测试", "Network test")}`; const lastSep = menu.querySelectorAll("[data-more-sep]")[1]; if (lastSep) menu.insertBefore(netTest, lastSep.nextSibling); }
+  menu?.querySelectorAll?.("button").forEach(btn => {
+    if (btn.querySelector?.("svg")) return;
+    const raw = (btn.textContent || "").trim();
+    const cleaned = raw.replace(/^(?:[📝🌐🌙＋+↗↻]\s*)+/, "").replace(/\s*[＋+]$/, "").trim();
+    if (cleaned && cleaned !== raw) btn.textContent = cleaned;
+  });
   more?.addEventListener("toggle", () => { trigger?.setAttribute("aria-expanded", String(more.open)); if (more.open) stMorePlace(); });
 }
 
 /* ------------------------------------------------ pointer */
 function stCap(e, target = $("#starena")) { try { target.setPointerCapture(e.pointerId); } catch {} }
+let stEdgeMotion = null;
+function stStopEdgeMotion() {
+  if (!stEdgeMotion) return;
+  cancelAnimationFrame(stEdgeMotion.frame);
+  for (const el of stEdgeMotion.elements) el.style.removeProperty("translate");
+  stEdgeMotion = null;
+}
+function stEdgeFollow(r, change) {
+  const elements = r.across?.followers;
+  if (!change || !elements?.length || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const direction = r.d.includes("w") ? -1 : 1;
+  const now = performance.now();
+  const previous = stEdgeMotion?.offset || 0;
+  if (stEdgeMotion) cancelAnimationFrame(stEdgeMotion.frame);
+  const initial = Math.min(60, previous + Math.abs(change) * 0.65);
+  const motion = stEdgeMotion = {elements, offset:initial};
+  const paint = time => {
+    motion.offset = initial * Math.exp(-Math.max(0, time - now) / 175);
+    if (motion.offset < 0.3) { stStopEdgeMotion(); return; }
+    for (const el of elements) el.style.translate = (direction * motion.offset) + "px 0";
+    motion.frame = requestAnimationFrame(paint);
+  };
+  paint(now);
+}
+function stPaintResize(r) {
+  r.frame = null;
+  const dx = r.dx, dy = r.dy, A = stArena();
+  if (r.n.screenPin) {
+    const count = stWins().filter(n => n.screenPin && !n.small).length;
+    const width = Math.min(A.w / Math.max(1, count), Math.max(ST_MINW, r.w0 + dx));
+    if (width !== ST.pos.get(r.n.id)?.w) {
+      r.n.screenPin.resizedWidth = width;
+      stPinPlace($("#starena"));
+    }
+    return;
+  }
+  if (r.n.mini) {                                // a small page: any edge or corner, the opposite one staying put
+    if (r.d.includes("e") || r.d.includes("w")) { const w = Math.round(Math.max(200, Math.min(A.w - 16, r.w0 + (r.d.includes("e") ? dx : -dx))));
+      r.n.mw = w; r.n.fx = (r.d.includes("w") ? r.l0 + r.w0 - w : r.l0) / A.w; }
+    if (r.d.includes("n") || r.d.includes("s")) { const h = Math.round(Math.max(140, Math.min(A.h - 16, r.h0 + (r.d.includes("s") ? dy : -dy))));
+      r.n.mh = h; r.n.fy = (r.d.includes("n") ? r.t0 + r.h0 - h : r.t0) / A.h; }
+    stRender(); return;
+  }
+  if (r.d.includes("e") || r.d.includes("w")) {
+    const previous = r.lastWidth ?? r.across?.width;
+    stResizeIntoGap(r, dx, Math.max(320, A.w - 80));
+    stRender();
+    if (r.scrollTarget != null) { stScrollTo(r.scrollTarget); stMapView(); }
+    if (r.across) {
+      r.lastWidth = r.across.owner[r.across.field];
+      stEdgeFollow(r, r.lastWidth - previous);
+    }
+  }
+}
 function stResizeEnd(pointerId) {
   const r = ST.rz;
   if (!r || (pointerId != null && r.pointerId != null && pointerId !== r.pointerId)) return false;
+  if (r.frame != null) {
+    cancelAnimationFrame(r.frame);
+    stPaintResize(r);
+  }
   ST.rz = null;
+  if (r.deferMap) requestAnimationFrame(stMap);
   $("#vStage")?.classList.remove("dragging", "resizing");
   try { const target = r.capture || $("#starena"); if (target?.hasPointerCapture?.(r.pointerId)) target.releasePointerCapture(r.pointerId); } catch {}
   stSave();
@@ -4103,6 +4781,7 @@ function stBind() {
       const n = ST.nodes.find((x) => x.id === rz.closest(".stnode").dataset.nid), el = rz.closest(".stnode"), l = parseFloat(el.style.left);
       const d = rz.dataset.rz;
       if (ST.rz || (n.screenPin && d !== "e")) return;
+      stStopEdgeMotion();
       stReorderStop();
       if (n.screenPin) {
         ST.rz = {n, d, pointerId:e.pointerId, capture:rz, x:e.clientX, w0:el.getBoundingClientRect().width};
@@ -4117,8 +4796,10 @@ function stBind() {
     if (e.target.closest("button, summary, .chat-action-menu, textarea, input, iframe, [data-doc], [data-stunfold]")) return;
     const el = e.target.closest(".stnode"); if (!el) return;
     const n = ST.nodes.find((x) => x.id === el.dataset.nid); if (!n || n.max || (n.type === "win" && !e.target.closest(".stwh"))) return;
+    if (n.screenPin) {
+      stFocus(n.id); e.preventDefault(); stPinDrag(n, e, e.target.closest(".stwh")); return;
+    }
     if (e.target.closest(".stwt, .memot")) { stFocus(n.id); return; } // selecting a title must not start a drag or capture its pointer
-    if (n.screenPin) { stFocus(n.id); return; }
     if (n.par) { stFocus(n.id); if (n.type === "win") { ST.pull = { n, x0: e.clientX, y0: e.clientY, sx: e.screenX, sy: e.screenY, gx: e.clientX - el.getBoundingClientRect().left }; stCap(e, e.target.closest(".stwh")); } return; }   // A click focuses; a deliberate title drag detaches it into its own column.
     if (n.type === "win") stFocus(n.id); stGrab(n, e.screenX, e.screenY, e.clientX - el.getBoundingClientRect().left);
     // Capture on the header so the synthesized click still identifies its window.
@@ -4134,28 +4815,9 @@ function stBind() {
     if (ST.pan) { if (ST.pan.pointerId == null || ST.pan.pointerId === e.pointerId) stPanMove(e.screenX); return; }
     if (ST.rz) { const r = ST.rz;
       if (r.pointerId != null && e.pointerId !== r.pointerId) return;
-      const dx = e.clientX - r.x, dy = e.clientY - r.y, A = stArena();
-      if (r.n.screenPin) {
-        const count = stWins().filter(n => n.screenPin && !n.small).length;
-        const width = Math.min(A.w / Math.max(1, count), Math.max(ST_MINW, r.w0 + dx));
-        if (width !== ST.pos.get(r.n.id)?.w) {
-          r.n.screenPin.resizedWidth = width;
-          stPinPlace(arena);
-        }
-        return;
-      }
-      if (r.n.mini) {                                // a small page: any edge or corner, the opposite one staying put
-        if (r.d.includes("e") || r.d.includes("w")) { const w = Math.round(Math.max(200, Math.min(A.w - 16, r.w0 + (r.d.includes("e") ? dx : -dx))));
-          r.n.mw = w; r.n.fx = (r.d.includes("w") ? r.l0 + r.w0 - w : r.l0) / A.w; }
-        if (r.d.includes("n") || r.d.includes("s")) { const h = Math.round(Math.max(140, Math.min(A.h - 16, r.h0 + (r.d.includes("s") ? dy : -dy))));
-          r.n.mh = h; r.n.fy = (r.d.includes("n") ? r.t0 + r.h0 - h : r.t0) / A.h; }
-        stRender(); return;
-      }
-      if (r.d.includes("e") || r.d.includes("w")) {
-        stResizeIntoGap(r, dx, Math.max(320, A.w - 80));
-        stRender();
-        if (r.scrollTarget != null) { stScrollTo(r.scrollTarget); stMapView(); }
-      }
+      r.dx = e.clientX - r.x;
+      r.dy = e.clientY - r.y;
+      if (r.frame == null) r.frame = requestAnimationFrame(() => stPaintResize(r));
       return; }
     if (ST.wire) { const r = arena.getBoundingClientRect(); ST.wire.x = e.clientX - r.left + stSL(); ST.wire.y = e.clientY - r.top; stWires(); return; }
     if (ST.drag) stDragSoon(e.screenX, e.screenY);
@@ -4195,6 +4857,12 @@ function stBind() {
   arena.addEventListener("dblclick", (e) => {   // resize handles: double-click resets the size
     const title = e.target.closest(".stwh .stwt, .stwh .memot");
     if (title && ST.nodes.find(n => n.id === title.closest(".stnode")?.dataset.nid)?.readingKey) { e.preventDefault(); return; }
+    const node = title && ST.nodes.find(n => n.id === title.closest(".stnode")?.dataset.nid);
+    if (title?.matches(".stwt") && node?.type === "win" && node.key && !node.file && !isQaFeed(node.key)) {
+      e.preventDefault();
+      void renameChat(node.key, title.textContent);
+      return;
+    }
     if (title) { const range = document.createRange(); range.selectNodeContents(title); const sel = getSelection(); sel?.removeAllRanges(); sel?.addRange(range); return; }
     const win = !e.target.closest(ST_DBL_SKIP + ", [data-rz]") && e.target.closest(".stwin");
     const hn = win && ST.nodes.find((x) => x.id === win.closest(".stnode")?.dataset.nid);
@@ -4227,10 +4895,7 @@ document.addEventListener("click", (e) => {
   const fk = e.target.closest("[data-stfork]"); if (fk) { const m = fk.closest(".stmenu"), n = ST.nodes.find((x) => x.id === m.dataset.nid); m.remove(); if (n) stFork(n, fk.dataset.stfork); return; }
   const add = e.target.closest("[data-stadd]"); if (add) { const m = add.closest(".stmenu"), at = JSON.parse(m.dataset.at); m.remove(); stAdd(add.dataset.stadd, at); return; }
   const sy = e.target.closest("[data-stsync]"); if (sy) { stSync(sy); return; }
-  if (e.target.closest("[data-stlistmin]")) { stDropToggle(false, true); return; }
-  if (e.target.closest("#stlbar")) { stDropToggle(); return; }
-  const foldedMark = e.target.closest('[data-stfoldmark]');
-  if (foldedMark) { stReturnToMark(ST.positionMarks[foldedMark.dataset.stfoldmark]); return; }
+  if (e.target.closest("#stlbar")) { conversationSidebar.toggle(); return; }
   const linePreview = e.target.closest('.stfoldline[data-stunfold]');
   if (linePreview) { const n = ST.nodes.find(n => n.id === linePreview.dataset.stunfold); if (n) stOpenCollapsed(n, linePreview); return; }
   const uf = e.target.closest("[data-stunfold]"); if (uf) { const id = uf.dataset.stunfold; if (id === "shelf") { const w = stWins(); for (const o of w) o.bw = Math.min(o.bw || ST_WW, ST_WW); } else stFocus(id, true); return; }
@@ -4242,6 +4907,8 @@ document.addEventListener("click", (e) => {
   const position = e.target.closest('[data-stmapposition]'); if (position) { e.preventDefault(); e.stopPropagation(); stMapPositionSet(ST.mapPosition === 'bottom' ? 'top' : 'bottom'); return; }
   const mm = e.target.closest('[data-stmapmode]'); if (mm) { stMapModeSet(mm.dataset.stmapmode); return; }
   const co = e.target.closest('[data-stcatopen]'); if (co) { e.preventDefault(); stMapHideTip(); stMapOpenCategory(co.dataset.stcatopen); return; }
+  const closeChat = e.target.closest('[data-stchatclose]');
+  if (closeChat) { stMapHideTip(); stCloseMapChat(closeChat.dataset.stchatclose); return; }
   const cf = e.target.closest('[data-stcatfold]'); if (cf) { stMapHideTip(); stFoldCat(cf.dataset.stcatfold); return; }
   const cat = e.target.closest('[data-stcat]');
   if (cat) { stMapHideTip(); stMapOpenCategory(cat.dataset.stcat); return; }
@@ -4251,9 +4918,10 @@ document.addEventListener("click", (e) => {
   if (restore) { const child = ST.nodes.find(n => n.id === restore.dataset.strestore), parent = ST.nodes.find(n => n.id === child?.par);
     if (parent && child) stToggleChatBranch(parent, child.key); return; }
   const w = e.target.closest("[data-stw]"); if (w) { const n = ST.nodes.find((x) => x.id === w.closest(".stnode").dataset.nid); if (!n) return;
-    if (w.dataset.stw === "global") { e.preventDefault(); e.stopPropagation(); stDropToggle(); return; }
+    if (w.dataset.stw === "global") { e.preventDefault(); e.stopPropagation(); conversationSidebar.toggle(); return; }
     if (w.dataset.stw === "manager") { e.preventDefault(); e.stopPropagation(); pmPanelStageOpen(n.id, true); return; }
     if (w.dataset.stw === "retry") { stFrameRetry(n); return; }
+    if (w.dataset.stw === "pin-layer") { stPinLayerToggle(); return; }
     if (w.dataset.stw === "pin") { stPinToggle(n); return; }
     if (w.dataset.stw === "parent") { stParentDialog(n); return; }
     if (w.dataset.stw === "project") { pjAssignDialog(n.key, w); return; }
@@ -4277,12 +4945,10 @@ document.addEventListener("click", (e) => {
     if (w.dataset.stw === "min") { stMini(n, !n.small); } else if (w.dataset.stw === "close") stClose(n); else stMax(n, !n.fullscreen); return; }
   const t = e.target.closest("[data-st]");
   if (t?.dataset.st === "refresh") { stRefresh(); return; }
-  if (t?.dataset.st === "models") openModelSettings();
   if (t?.dataset.st === "new") stOpen(null);
 });
 document.addEventListener("keydown", (e) => {
   if (S.view !== "stage" || e.key !== "Escape") return;
-  if (ST.listOpen) { stDropToggle(false, true); e.preventDefault(); e.stopImmediatePropagation(); return; }
   if (stMoreClose(true)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
   clearTimeout(stSizeTimer); stSizeTimer = null; const n = ST.nodes.find((x) => x.big); if (n) stMax(n, false);
 });
@@ -4301,14 +4967,31 @@ async function stAsk(text) {
   return { w: n, key: null };
 }
 const _loadTimelineST = loadTimeline;              // titles fill in once every conversation is known
-loadTimeline = async function (...a) { const r = await _loadTimelineST(...a); if (S.view === "stage") stRender(); return r; };
+loadTimeline = async function (...a) {
+  const before = S.tl;
+  const r = await _loadTimelineST(...a);
+  if (S.view === "stage" && before !== S.tl && JSON.stringify(before) !== JSON.stringify(S.tl)) stRender();
+  return r;
+};
 const _loadForestST = loadForest;
-loadForest = async function (...a) { const r = await _loadForestST(...a); if (S.view === "stage") { stRender(); stContexts(); } return r; };
+loadForest = async function (...a) {
+  const before = S.forest;
+  const r = await _loadForestST(...a);
+  if (S.view === "stage" && before !== S.forest && JSON.stringify(before) !== JSON.stringify(S.forest)) { stRender(); stContexts(); }
+  return r;
+};
 
 /* ------------------------------------------------ inside a window (the embedded conversation page) */
 if (Q.get("embed") && Q.get("item")) {            // a conversation imported from another app
   const k = Q.get("item"), t0 = setInterval(() => { if (S.booted && k.startsWith('c:')) { clearInterval(t0); openFound(k, k.slice(2)); }
-    else if (typeof recentItems === "function" && recentItems().some((y) => y.item === k)) { clearInterval(t0); openItem(k); } }, 400);
+    else if (S.booted) {
+      const row = pjRecentByKey(k) || pgaTop.conversationHistoryItem?.(k);
+      if (row) { clearInterval(t0); openItem(k, row); }
+      else if (k.startsWith("n:") && S.tl) {
+        clearInterval(t0);
+        pgaTop.loadConversationHistoryItem?.(k).then(item => { if (item && Q.get("item") === k) openItem(k, item); });
+      }
+    } }, 400);
   setTimeout(() => clearInterval(t0), 20000);
 }
 
@@ -4337,24 +5020,24 @@ document.addEventListener("visibilitychange", () => {
 const _showST = show;
 show = function (view, opts) {
   if (view !== "stage" && ST.overview) window.stDockCancel?.();
-  if (view === "stage") { S.view = "stage"; closeCtx?.(); ["Home", "Tree", "Chats", "Notes", "Looks", "Graph"].forEach((v) => { const el = $("#v" + v); if (el) el.hidden = true; }); $("#vStage").hidden = false; history.replaceState(null, "", qs()); renderRail(); showStage(); return; }
-  if (S.view === "stage") stPauseMountedFrames();
+  if (view === "stage") { S.view = "stage"; closeCtx?.(); ["Home", "Tree", "Chats", "Notes", "Looks", "Graph", "Settings"].forEach((v) => { const el = $("#v" + v); if (el) el.hidden = true; }); $("#vStage").hidden = false; history.replaceState(null, "", qs()); renderRail(); showStage(); return; }
+  if (S.view === "stage") { window.stPinShortcutSync?.(false); stPauseMountedFrames(); }
   const st = $("#vStage"); if (st) st.hidden = true; return _showST(view, opts);
 };
 /* 返回: leaving the stage for the world tree (or another page) leaves a way back to the conversation you were on */
 const _showBK = show;
 show = function (view, opts) {
   if (view !== "stage" && S.view === "stage" && !Q.get("embed")) ST.back = { focus: ST.focus };
-  if (view !== "stage") {
-    const foot = document.querySelector("#sttoolsbody > .foot"), rail = document.querySelector(".app > .rail");
-    if (foot && rail) rail.appendChild(foot);
-  }
+  if (S.view === "stage" && view !== "stage" && conversationSidebar.stageOpen) conversationSidebar.toggle(false);
+  if (view === "settings" && S.view !== "settings") S.settingsFrom = S.view;
+  if (view === "chats" && !EMBED && S.view !== "chats") setMini(false);
+  document.querySelector(".app")?.classList.toggle("settings-page", view === "settings");
   const r = _showBK(view, opts); stBackBtn(view);
   document.querySelector(".app")?.classList.toggle("onstage", view === "stage"); stOver?.(); return r;
 };
 function stBackBtn(view) {
   document.querySelector("#stBack")?.remove();
-  if (view === "stage" || Q.get("embed") || (!ST.back && view !== "looks")) return;   // 外观社区 opened by its own URL still gets a way back
+  if (view === "chats" || view === "settings" || view === "stage" || Q.get("embed") || (!ST.back && view !== "looks")) return;   // 外观社区 opened by its own URL still gets a way back
   const w = ST.back && ST.nodes.find((n) => n.id === ST.back.focus), t = w ? (w.file ? w.title : stTitle(w.key)) : "";
   const b = document.createElement("button"); b.id = "stBack"; b.className = "sm stback";
   b.textContent = L("← 返回对话", "← Back to the conversation") + (t ? `「${t.slice(0, 24)}」` : "");

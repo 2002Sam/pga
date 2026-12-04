@@ -12,7 +12,7 @@ async function drLoad() {
 function drPending() { return DRM.list.reduce((t, d) => t + (d.ops || []).filter((o) => o.status === "pending").length, 0); }
 function drBadge() {
   const b = document.querySelector("[data-st='dream']"); if (!b) return;
-  const n = drPending(); b.innerHTML = `🌙 ${L("梦", "Dreams")}${n ? ` <em class="drn">${n}</em>` : ""}`;
+  const n = drPending(); b.innerHTML = `<svg class="st-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.6 9.8A5.4 5.4 0 0 1 6.2 3.4a5.4 5.4 0 1 0 6.4 6.4Z"/></svg>${L("梦", "Dreams")}${n ? ` <em class="drn">${n}</em>` : ""}`;
 }
 function drOp(d, o) {
   const st = o.status === "pending" ? `<span class="grow"></span><input class="drwhy" data-drwhy="${d.id}:${o.i}" placeholder="${L("不同意的理由（可选）", "Why not (optional)")}">

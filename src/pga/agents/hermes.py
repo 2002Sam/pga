@@ -45,7 +45,8 @@ def event_from_line(line: str) -> dict | None:
 def progress_event(event: dict, task) -> str | None:
     """Translate Hermes JSONL into the same display contract as other adapters."""
     from pga.agents import live
-    from pga.hub.steps import title_of
+    from pga.agents.base import FULL
+    from pga.hub.steps import diff_stat, exit_code_of, explicit_summary_of, line_range_of, title_of
     from pga.agents.code_progress import tool_stats
     state = task.meta.setdefault("_hermes_progress", {"text": "", "calls": [], "seq": 0})
     lid, kind = task.meta.get("live_id"), event.get("type")
@@ -58,14 +59,23 @@ def progress_event(event: dict, task) -> str | None:
     elif kind in ("reasoning", "thinking"):
         text = clean_output(event.get("text") or event.get("thinking"))
         if text.strip():
-            live.step(lid, {"t": "think", "text": text[:4000]})
+            live.step_think_done(lid, text=text[:4000])
     elif kind == "tool_use":
         state["seq"] += 1
         call = str(event.get("id") or event.get("tool_call_id") or f"hermes-tool-{state['seq']}")
         name = clean_output(event.get("name") or "工具")
         args = event.get("input") or {}
         state["calls"].append((call, name))
-        live.step(lid, {"t": "tool", "tool": name, "id": call, "title": clean_output(title_of(name, args))}, code=tool_stats(name, args))
+        row = {"t": "tool", "tool": name, "id": call, "title": clean_output(title_of(name, args))}
+        if lr := line_range_of(name, args):
+            row["lines"] = lr
+        if sm := clean_output(explicit_summary_of(name, args)):
+            row["summary"] = sm
+        if (d := diff_stat(name, args)) and any(d):
+            row["diff"] = d
+        if name in ("terminal", "shell", "Bash", "exec_command") and getattr(task, "permissions", "") != FULL:
+            row["sandbox"] = True
+        live.step(lid, row, code=tool_stats(name, args))
     elif kind == "tool_result":
         explicit = event.get("tool_call_id") or event.get("id")
         name = clean_output(event.get("name") or "工具")
@@ -76,8 +86,10 @@ def progress_event(event: dict, task) -> str | None:
             state["seq"] += 1
             call = str(explicit or f"hermes-tool-{state['seq']}")
             live.step(lid, {"t": "tool", "tool": name, "id": call, "title": ""})
-        live.step_output(lid, call, clean_output(event.get("output")))
-        live.step_done(lid, call, error=bool(event.get("is_error")))
+        output = clean_output(event.get("output"))
+        live.step_output(lid, call, output)
+        ec = exit_code_of(output, event.get("exit_code"))
+        live.step_done(lid, call, error=bool(event.get("is_error")), exit_code=ec)
     elif kind == "result":
         tokens = event.get("tokens") or {}
         if isinstance(tokens, dict) and tokens:

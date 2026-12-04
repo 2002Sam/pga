@@ -118,7 +118,7 @@ bash install.sh
 2. 新建一个项目分类，选择工作文件夹和权限。
 3. 打开一段对话开始工作；需要分工时，从分类旁的 `◎` 进入管理员。
 
-新安装默认使用离线 `fake` 模型，可以先熟悉界面；真实问答需要连接 Agent 或配置模型服务。管理员的模型拆分使用 DeepSeek，未配置或超时时会回退到整段任务分配。
+新安装默认使用离线 `fake` 模型，可以先熟悉界面；真实问答需要连接 Agent 或配置模型服务。管理员默认用 OpenAI 的 `gpt-6.2-astra` 以高推理强度拆分任务。缺少 OpenAI 密钥或调用超时时，管理员将整段需求作为一个任务分配。
 
 > **远程部署**：当前 API 尚未实现访问鉴权。默认仅监听本机，远程使用请通过 SSH 隧道访问，勿直接将服务端口暴露到公网。
 >
@@ -162,6 +162,7 @@ PGA 负责组织协作，执行能力来自你连接的 Agent 和模型。账号
 | Claude Code | 本机命令行、常驻会话、多账号 |
 | Codex / ChatGPT | 本机 Codex app-server、多账号与额度读取 |
 | Gemini CLI | 本机命令行、多账号 |
+| DeepSeek Harness | 本机 ACP（`dsh --profile acp`）：每段对话一个可恢复会话，工具、技能与子代理跟随 DSH 自己的账号与配置 |
 | Hermes Agent | 本地 API 或命令行 |
 | WorkBuddy / CodeBuddy | 本机命令行、常驻会话 |
 | OpenCode | 本机命令行 |
@@ -180,7 +181,8 @@ PGA 负责组织协作，执行能力来自你连接的 Agent 和模型。账号
 | `PGA_HOST` / `PGA_PORT` | 监听地址 / 端口 |
 | `PGA_DATABASE_URL` | PostgreSQL 连接串 |
 | `PGA_LLM_PROVIDER` | 内部模型提供者；支持 `fake` 离线模式 |
-| `DEEPSEEK_API_KEY` | DeepSeek 与管理员拆分 |
+| `DEEPSEEK_API_KEY` | DeepSeek 模型调用 |
+| `OPENAI_API_KEY` | 管理员用 GPT-4.1 mini 拆分任务 |
 | `PGA_AGENTS_FILE` / `PGA_MODELS_FILE` | 自定义配置文件位置 |
 
 默认安装将工作区、状态、笔记、快照、日志放在仓库同级的 `workspaces/`、`state/`、`notes/`、`snapshots/`、`logs/`。部分账号、上传与预览数据位于 `~/Documents/PGA`；Obsidian 导出默认位于 `~/PGA Vault`。备份应包含数据库、配置和这些目录。
@@ -262,6 +264,10 @@ PGA 使用魔女猫作为品牌形象：**应用图标采用猫头与魔女帽�
 - [魔女猫骑扫帚加载动画](docs/media/pga-loading-preview.gif)：起伏飞行与星光尾迹。应用使用轻量 WebP 素材配合 CSS 动画，并尊重减少动态效果的设置。
 - [网页与桌面图标](src/pga/web/icons) · [截图说明与复现方法](docs/media/README.md)
 - `bash scripts/build-icons.sh` 从头像源图生成 favicon、PWA、Apple Touch 与 macOS ICNS 图标（需要 macOS）。
+
+## 多机同步与 iPhone
+
+Mac 双击 **PGA组网.command** 建立 iroh 网络，Windows 双击 **PGA组网.cmd** 后选择加入。设备通过一次性配对码交换公钥。iPhone 可通过已认证的 HTTPS 网关访问。见 [iroh 组网及手机部署](docs/iroh.md)。
 
 ## 许可证与致谢
 

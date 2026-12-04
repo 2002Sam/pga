@@ -127,6 +127,11 @@ function pmPanelPrepare(source) {
   const project = group?.id?.startsWith('pj:') ? group.id.slice(3) : null;
   if (project) window.pmResolveManager(project).catch(() => {});
 }
+function pmPanelPinnedManager(project) {
+  if (ST.pinLayerCollapsed) return null;
+  return ST.nodes.find(n => n.managerProject && (!project || n.managerProject === project)
+    && n.screenPin && !n.managerParked && !n.small && !n.mini);
+}
 async function pmPanelStageOpen(source, toggle = false) {
   if (!source || !S.uid) return;
   const origin = ST.nodes.find(n => n.type === 'win' && (n.id === source || n.key === source));
@@ -145,7 +150,7 @@ async function pmPanelStageOpen(source, toggle = false) {
       return;
     }
     const manager = ST.nodes.find(n => n.managerProject && n.managerBeside === origin.id
-      && !n.managerParked && !n.small && !n.mini && !n.el?.hidden);
+      && !n.screenPin && !n.managerParked && !n.small && !n.mini && !n.el?.hidden);
     if (manager) {
       const arena = document.getElementById('starena'), pos = ST.pos?.get(origin.id);
       if (arena && pos) ST.sortAnchor = {id:origin.id, dx:pos.x-arena.scrollLeft};
@@ -172,7 +177,12 @@ async function pmPanelStageOpen(source, toggle = false) {
       ? await window.pmResolveManager(project) : await api(`/v1/users/${uid}/project-map`, {body:{project, manager_only:true}});
     if (!current()) return;
     if (!data.manager?.startsWith('chat:pm-')) throw new Error(L('未找到这个分类的管理员', 'No manager found for this category'));
-    const n = stOpen(data.manager, {win:origin.id, managerProject:data.project || project, managerBeside:origin.id});
+    const pinned = pmPanelPinnedManager(data.project || project);
+    if (pinned && pinned.key === data.manager) {
+      stFocus(pinned.id);
+      return pinned;
+    }
+    const n = stOpen(data.manager, {managerProject:data.project || project, win:origin.id, managerBeside:origin.id});
     n.el?.querySelector('iframe')?.contentWindow?.pmSync?.();
     return n;
   } catch (err) { if (current()) toast(L('管理员读取失败：', 'Could not load the manager: ') + err.message); }

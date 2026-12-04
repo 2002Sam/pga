@@ -77,6 +77,83 @@ def _first_line(s: Any) -> str:
     return next((ln for ln in str(s or "").splitlines() if ln.strip() and not ln.strip().startswith(("//", "#"))), "")
 
 
+def line_range_of(name: str, arg: Any) -> str | None:
+    """Line range inspected by a file-read tool, e.g. 'L1-58' or 'L12'."""
+    if not isinstance(arg, dict):
+        return None
+    tool, _server = tool_parts(name)
+    if tool not in ("Read", "read_file", "NotebookRead", "view_file", "view_file_outline"):
+        return None
+
+    def _int(keys: tuple[str, ...]) -> int | None:
+        for k in keys:
+            v = arg.get(k)
+            if isinstance(v, bool) or v is None:
+                continue
+            try:
+                n = int(v)
+                if n > 0:
+                    return n
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    start = _int(("StartLine", "start_line", "from_line", "line_start", "offset"))
+    end = _int(("EndLine", "end_line", "to_line", "line_end"))
+    limit = _int(("limit", "max_lines", "num_lines"))
+    if start is not None and end is not None:
+        return f"L{start}" if end <= start else f"L{start}-{end}"
+    if start is not None and limit is not None:
+        end_calc = start + limit - 1
+        return f"L{start}" if end_calc <= start else f"L{start}-{end_calc}"
+    if limit is not None:
+        return f"L1-{limit}" if limit > 1 else "L1"
+    if start is not None:
+        return f"L{start}+"
+    return None
+
+
+def explicit_summary_of(name: str, arg: Any) -> str:
+    """Explicit human-readable summary provided by the model/tool (e.g. Claude Bash description or toolSummary)."""
+    if not isinstance(arg, dict):
+        return ""
+    tool, _server = tool_parts(name)
+    for k in ("toolSummary", "tool_summary", "action_summary", "description", "summary", "explanation"):
+        val = arg.get(k)
+        if isinstance(val, str) and val.strip():
+            return _short(val, 120)
+    if tool in ("Agent", "Task") and isinstance(arg.get("prompt"), str) and arg["prompt"].strip():
+        return _short(arg["prompt"], 120)
+    return ""
+
+
+_EXIT_CODE_RE = re.compile(
+    r'(?:"exit_code"\s*:\s*(-?\d+)'
+    r'|(?:Process|Command)\s+exited\s+with\s+(?:code|status)\s+(-?\d+)'
+    r'|Exited\s+with\s+code\s+(-?\d+)'
+    r'|Exit\s+code[:\s]+(-?\d+))',
+    re.IGNORECASE,
+)
+
+
+def exit_code_of(text: Any, explicit: Any = None) -> int | None:
+    """Extract numeric exit code from an explicit value or common tool output formats."""
+    if isinstance(explicit, int) and not isinstance(explicit, bool):
+        return explicit
+    if not isinstance(text, str) or not text:
+        return None
+    m = _EXIT_CODE_RE.search(text[:800]) or _EXIT_CODE_RE.search(text[-400:])
+    if not m:
+        return None
+    for g in m.groups():
+        if g is not None:
+            try:
+                return int(g)
+            except ValueError:
+                return None
+    return None
+
+
 def title_of(name: str, arg: Any) -> str:
     """One line saying what the call did, like Claude Code's step list."""
     a = arg if isinstance(arg, dict) else {}
@@ -257,6 +334,10 @@ class Work:
         tool, server = tool_parts(name, namespace)
         st = {"t": "tool", "tool": tool, **({"server": server} if server else {}), "title": title_of(name, arg), "ref": ref,
               **({"at": ts.isoformat()} if ts else {})}
+        if lr := line_range_of(name, arg):
+            st["lines"] = lr
+        if sm := explicit_summary_of(name, arg):
+            st["summary"] = sm
         if (d := diff_stat(tool, arg)) and any(d):
             st["diff"] = d
         self.steps.append(st)
@@ -266,12 +347,15 @@ class Work:
             st["_t0"] = ts
         return st
 
-    def result(self, call: str, out: str, ts: datetime | None, *, error: bool = False, images: list[str] | None = None) -> None:
+    def result(self, call: str, out: str, ts: datetime | None, *, error: bool = False, exit_code: int | None = None,
+               images: list[str] | None = None) -> None:
         st = self.calls.pop(call or "", None)
         if st is None:
             return
         st["out"] = out
-        if error:
+        if exit_code is not None:
+            st["exit_code"] = int(exit_code)
+        if error or (exit_code is not None and exit_code != 0):
             st["error"] = True
         t0 = st.pop("_t0", None)
         if t0 and ts:
@@ -315,7 +399,8 @@ class Work:
                 if isinstance(blk, dict) and blk.get("type") == "tool_result":
                     sub = blk.get("content")
                     imgs = [f"{line}.{b}.{j}" for j, x in enumerate(sub if isinstance(sub, list) else []) if isinstance(x, dict) and x.get("type") == "image"]
-                    self.result(str(blk.get("tool_use_id") or ""), f"{line}.{b}", ts, error=bool(blk.get("is_error")), images=imgs)
+                    ec = exit_code_of(_plain(sub))
+                    self.result(str(blk.get("tool_use_id") or ""), f"{line}.{b}", ts, error=bool(blk.get("is_error")), exit_code=ec, images=imgs)
 
     # Codex
     def feed_codex(self, e: dict, line: int) -> None:
@@ -335,8 +420,9 @@ class Work:
                 o = p.get("output")
                 imgs = [f"{line}.{j}" for j, x in enumerate(o if isinstance(o, list) else []) if isinstance(x, dict) and x.get("type") == "input_image"]
                 text = o if isinstance(o, str) else ""
-                self.result(str(p.get("call_id") or ""), str(line), ts, images=imgs,
-                            error=bool(re.search(r'"exit_code":\s*[1-9]|Process exited with code [1-9]|^Error', text[:400])))
+                ec = exit_code_of(text)
+                self.result(str(p.get("call_id") or ""), str(line), ts, images=imgs, exit_code=ec,
+                            error=bool((ec is not None and ec != 0) or re.search(r'"exit_code":\s*[1-9]|Process exited with code [1-9]|^Error', text[:400])))
         elif e.get("type") == "token_usage_record" and isinstance(p.get("usage"), dict):
             rid = str(p.get("response_id") or "")
             if rid and rid in self.seen_msgs:

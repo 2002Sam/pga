@@ -86,6 +86,13 @@ def main() -> None:
     from pga.netenv import adopt_system_proxy
     adopt_system_proxy()                # same network as the terminal, also when started by launchd
     mode = sys.argv[1] if len(sys.argv) > 1 else "api"
+    if mode in ("worker", "all"):
+        from pga.mesh.config import load_mesh_config
+        cfg = load_mesh_config()
+        if cfg.enabled and not cfg.background_worker:
+            if mode == "worker":
+                sys.exit("Set background_worker on the designated scheduler node in mesh.yaml first")
+            mode = "api"
     if mode == "worker":
         stop = threading.Event()
         _stop_on_signals(stop)

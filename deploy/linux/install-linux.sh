@@ -25,6 +25,7 @@ USE_DOCKER=0
 AUTO_DEPS=1
 CHECK_ONLY=0
 SKIP_DOCKER_DEP=0
+NO_SERVICE=0
 PORT_OVERRIDE=""
 FORWARD_ARGS=()
 
@@ -34,6 +35,7 @@ while [[ $# -gt 0 ]]; do
         --headless)      INSTALL_DESKTOP="no"; shift ;;
         --install-clis)  INSTALL_CLIS=1; shift ;;
         --docker)        USE_DOCKER=1; shift ;;
+        --no-service)    NO_SERVICE=1; FORWARD_ARGS+=("$1"); shift ;;
         --no-auto-deps)  AUTO_DEPS=0; shift ;;
         --check)
             CHECK_ONLY=1
@@ -164,7 +166,7 @@ auto_install_deps() {
             echo "警告：部分第三方 apt 源更新失败（如缺失公钥），已忽略并继续从可用源安装依赖…" >&2
         fi
         local pkgs=(git curl ca-certificates libnotify-bin poppler-utils)
-        if [[ $USE_DOCKER -eq 0 ]]; then
+        if [[ $USE_DOCKER -eq 0 ]] && ! has_python_ready; then
             pkgs+=(python3 python3-venv python3-pip)
         fi
         if need_docker; then
@@ -183,7 +185,7 @@ auto_install_deps() {
         fi
     elif command -v dnf >/dev/null 2>&1; then
         local pkgs=(git curl libnotify poppler-utils)
-        if [[ $USE_DOCKER -eq 0 ]]; then
+        if [[ $USE_DOCKER -eq 0 ]] && ! has_python_ready; then
             pkgs+=(python3 python3-pip)
         fi
         if need_docker; then
@@ -192,7 +194,7 @@ auto_install_deps() {
         run_root dnf install -y "${pkgs[@]}"
     elif command -v pacman >/dev/null 2>&1; then
         local pkgs=(git curl libnotify poppler)
-        if [[ $USE_DOCKER -eq 0 ]]; then
+        if [[ $USE_DOCKER -eq 0 ]] && ! has_python_ready; then
             pkgs+=(python)
         fi
         if need_docker; then
@@ -344,16 +346,11 @@ else
 fi
 
 if [[ $INSTALL_CLIS -eq 1 ]]; then
-    echo "==> 正在安装官方 Agent CLI（claude / codex / gemini）…"
-    if ! command -v npm >/dev/null 2>&1; then
-        echo "未找到 npm，跳过 CLI 安装。请先安装 Node.js 20+ 后手动运行：" >&2
-        echo "  npm install -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli" >&2
+    echo "==> 安装 Linux Node/npm 和官方 Agent CLI（claude / codex / gemini）…"
+    if [[ $NO_SERVICE -eq 1 ]]; then
+        bash "$REPO_DIR/deploy/linux/ensure-user-node-cli.sh" --no-service
     else
-        NPM_PREFIX="${HOME}/.npm-global"
-        mkdir -p "$NPM_PREFIX"
-        npm config set prefix "$NPM_PREFIX" >/dev/null 2>&1 || true
-        PATH="$NPM_PREFIX/bin:$PATH" npm install -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli
-        echo "CLI 已安装到 $NPM_PREFIX/bin（PGA 已内置自动探测该目录）。"
+        bash "$REPO_DIR/deploy/linux/ensure-user-node-cli.sh"
     fi
 fi
 

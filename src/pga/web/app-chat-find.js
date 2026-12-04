@@ -10,7 +10,25 @@
   const label = L('搜索当前对话', 'Find in conversation');
   const hint = L('Enter 下一处，Shift+Enter 上一处', 'Enter for next, Shift+Enter for previous');
   box.innerHTML = `<input type="search" aria-label="${label}" placeholder="${label}" title="${label} (⌘F / Ctrl+F) · ${hint}"><output aria-live="polite"></output>`;
-  menu.before(box);
+  const trBtn = outer.createElement('button');
+  trBtn.type = 'button';
+  trBtn.className = 'stb st-page-tr';
+  const syncTrBtn = (detail) => {
+    const on = detail ? !!detail.on : (typeof pageTranslateOn === 'function' && pageTranslateOn());
+    const busy = detail ? !!detail.busy : !!S.pageTrBusy;
+    const title = detail?.title || (typeof pageTrButtonTitle === 'function' ? pageTrButtonTitle(on, busy) : L('翻译整页（仅将英文译为中文，中文保持不变）', 'Translate page (English to Chinese only)'));
+    trBtn.classList.toggle('on', on);
+    trBtn.classList.toggle('busy', busy);
+    trBtn.setAttribute('aria-pressed', String(on));
+    trBtn.setAttribute('aria-label', title);
+    trBtn.title = title;
+    trBtn.textContent = detail?.label || (busy ? '译…' : '译');
+  };
+  trBtn.onclick = () => { if (typeof togglePageTranslate === 'function') togglePageTranslate(); };
+  const onPageTr = (e) => syncTrBtn(e.detail);
+  window.addEventListener('pga:pagetr', onPageTr);
+  syncTrBtn();
+  menu.before(box, trBtn);
   document.documentElement.classList.add('stage-chat-header');
   const input = box.querySelector('input'), count = box.querySelector('output');
   const body = document.getElementById('cdlgIn');
@@ -22,7 +40,8 @@
 
   function show(scroll) {
     const range = ranges[index];
-    count.textContent = input.value.trim() ? (range ? `${index + 1}/${ranges.length}` : '0/0') : '';
+    const partial = S.chatPages?.[S.chat]?.has_more;
+    count.textContent = input.value.trim() ? (range ? `${index + 1}/${ranges.length}` : '0/0') + (partial ? L(' · 已加载部分', ' · loaded messages') : '') : '';
     if (highlights) {
       highlights.delete('chat-find-current');
       if (range) highlights.set('chat-find-current', new Highlight(range));
@@ -117,6 +136,7 @@
   window.addEventListener('pagehide', e => {
     if (e.persisted) return;
     clearTimeout(timer); observer.disconnect();
-    menu.removeEventListener('toggle', fillMenu); actions.remove(); box.remove();
+    window.removeEventListener('pga:pagetr', onPageTr);
+    menu.removeEventListener('toggle', fillMenu); actions.remove(); box.remove(); trBtn.remove();
   });
 })();

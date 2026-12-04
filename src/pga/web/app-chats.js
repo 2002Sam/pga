@@ -72,7 +72,7 @@ function tlFoldToggle() {
 }
 document.addEventListener("click", (e) => { if (e.target.closest("#tlFold")) { e.preventDefault(); tlFoldToggle(); } });
 function renderTimeline() { if (tlMode() === "lines") renderLines(); else renderTimeAxis(); }
-const tlHead = () => `<div class="ch"><button class="ghost sm" data-act="search" title="${L("搜索所有对话", "Search everything")} (${MOD} K)">${I.search}</button><span class="seg"><button class="${tlMode() === "lines" ? "on" : ""}" data-tlmode="lines">${L("按线", "Lines")}</button><button class="${tlMode() === "time" ? "on" : ""}" data-tlmode="time">${L("按时间", "Time")}</button></span>${tlMode() === "time" ? `<button class="sm ghost tlfoldb ${tlFolded() ? "on" : ""}" id="tlFold" title="${tlFolded() ? L("展开回一条条线", "Spread back into lines") : L("把所有对话收拢到一条线上，每段对话一个点，快速挑一段", "Gather every conversation onto one line, one point each, to pick one quickly")}" aria-label="${tlFolded() ? L("展开", "Spread") : L("收拢", "Gather")}">${tlFolded() ? TLICON.spread : TLICON.gather}</button>` : ""}<span class="grow"></span>
+const tlHead = () => `<div class="ch"><button class="ghost sm" data-act="search" title="${L("搜索所有对话", "Search everything")} (${MOD === "⌘" ? "⌘S / Ctrl+S" : "Ctrl+S"})">${I.search}</button><span class="seg"><button class="${tlMode() === "lines" ? "on" : ""}" data-tlmode="lines">${L("按线", "Lines")}</button><button class="${tlMode() === "time" ? "on" : ""}" data-tlmode="time">${L("按时间", "Time")}</button></span>${tlMode() === "time" ? `<button class="sm ghost tlfoldb ${tlFolded() ? "on" : ""}" id="tlFold" title="${tlFolded() ? L("展开回一条条线", "Spread back into lines") : L("把所有对话收拢到一条线上，每段对话一个点，快速挑一段", "Gather every conversation onto one line, one point each, to pick one quickly")}" aria-label="${tlFolded() ? L("展开", "Spread") : L("收拢", "Gather")}">${tlFolded() ? TLICON.spread : TLICON.gather}</button>` : ""}<span class="grow"></span>
   <button class="sm ghost" id="tlImport" title="${L("导入别的应用里的对话，并把它们整理到一条条线上", "Bring in conversations from other apps and tidy them into lines")}">${L("导入与整理", "Import & tidy")}</button><button class="sm" id="newChat">${L("＋ 新对话", "+ New chat")}</button>${typeof memoBtns === "function" ? memoBtns() : ""}</div>`;
 /* one row per line (one piece of ongoing work), the latest first; the strip under it marks the days it was active */
 function renderLines() {
@@ -210,6 +210,7 @@ function renderLineDialog() {
   loadLineItems(d);
   const wrap = $("#cdlg"), keep = wrap.dataset.line === id ? wrap.scrollTop : null, loading = d.items.filter((x) => itemNotes(x) == null).length;
   if (!S.lineTarget || !d.items.some((x) => x.key === S.lineTarget)) S.lineTarget = d.items[d.items.length - 1].key;
+  if (typeof chatChoiceRestore === "function") chatChoiceRestore(S.lineTarget);
   const es = lineEntries(d);
   let html = "", prev = null, buf = [];
   const flush = () => { if (!buf.length) return; const x = buf[0].x;
@@ -235,6 +236,7 @@ function renderLineDialog() {
   }
   flush();
   $("#cdlgIn").innerHTML = lineCard(true) + (loading ? `<div class="trnote">${L(`还在载入 ${loading} 段对话…`, `Loading ${loading} more conversations…`)}</div>` : "") + html + (S.sending ? workCard() : "");
+  syncPageTranslation();
   wrap.dataset.line = id;
   if (!S.focusDone && !loading) { S.focusDone = true; const el = S.focusItem && S.focusItem !== "__end__" ? document.querySelector(`.lseg[data-ltarget="${CSS.escape(S.focusItem)}"]:last-of-type`) : null;
     requestAnimationFrame(() => wrap.scrollTo({ top: el ? el.getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop - 8 : wrap.scrollHeight })); }
@@ -245,7 +247,7 @@ function renderLineDialog() {
   paintComposer(`<div class="inner">${envBar(tg.kind === "chat" ? tg.key : "", tg.kind === "chat" ? S.chatTurns[tg.key] || [] : [])}
     <div class="ltgt"><i style="background:hsl(${hueOf(tg.key)} 55% 58%)"></i>${L("接着：", "Carrying on: ")}<b>${esc(tg.title.slice(0, 40))}</b><span>${L("（点上面任意一段的标签可以换）", "(click any label above to switch)")}</span></div>
     ${followupHtml()}${attsHtml()}<div class="cbar">${composeTools()}<textarea id="chatText" rows="1" placeholder="${esc(L("你的回应、下一步计划，或者接着问…（Enter 发送，Shift+Enter 换行）", "Your response, next step, or a question… (Enter sends, Shift+Enter for a new line)"))}">${esc(S.chatDraft || "")}</textarea>
-      <select id="chatAgent"><option value="auto">${L("自动", "Auto")}</option>${S.agents.map((a) => `<option value="${esc(a.name)}" ${a.name === S.chatAgent ? "selected" : ""}>${esc(agentLabel(a.name))}</option>`).join("")}</select>${effortSel(tg.kind === "chat" ? tg.key : "")}${branchCountTool()}${typeof knowledgeTool === "function" ? knowledgeTool() : ""}
+      <select id="chatAgent"><option value="auto">${L("自动", "Auto")}</option>${S.agents.map((a) => `<option value="${esc(a.name)}" ${a.name === S.chatAgent ? "selected" : ""}>${esc(agentLabel(a.name))}</option>`).join("")}</select>${effortSel(tg.key)}${branchCountTool()}${typeof knowledgeTool === "function" ? knowledgeTool() : ""}
       <button class="ghost" id="lineNote" ${S.sending ? "disabled" : ""} title="${L("只记下来，不问 agent：之后接着聊时 agent 会读到", "Just write it down, no agent: agents read it when the conversation goes on")}">${L("只记下来", "Just note")}</button>
       <button class="primary" id="lineSend">${S.sending || S.regenBusy ? L("排队发送", "Queue") : L("发送", "Send")}</button></div></div>`);
   autoGrow($("#chatText")); compactComposer();
@@ -363,13 +365,12 @@ function renderImported() {
       + ((d.turns || []).length ? impTurnsHtml(d)
         : PGATree.chat([{ kind: "conversation", agent: d.agent, text: `${d.title}\n${d.excerpt}`, at: d.started_at || d.updated_at, data: { messages: d.messages, project: d.project } }], { md })
           + `<div class="macts"><button class="txt" data-cbranch="all" data-ckey="imp:${esc(d.id)}" title="${L("带着这段摘录分出一段新对话", "Branch with this excerpt")}">${L("从这里继续", "Carry on here")}</button></div>`));
-  const conn = d?.agent_type, guess = (typeof chatChoiceRead === "function" && chatChoiceRead(S.imp?.key)?.agent) || (CONN[conn] && S.agents.some((a) => a.name === CONN[conn]) ? CONN[conn] : "auto");
   paintComposer(`<div class="inner">${followupHtml()}${attsHtml()}<div class="cbar">${composeTools()}<textarea id="chatText" rows="1" placeholder="${L("在 PGA 里接着这段对话说…（Enter 发送，Shift+Enter 换行）", "Carry on this conversation in PGA… (Enter sends, Shift+Enter for a new line)")}"></textarea>
-    <select id="chatAgent"><option value="auto">${L("自动", "Auto")}</option>${S.agents.map((a) => `<option value="${esc(a.name)}" ${a.name === guess ? "selected" : ""}>${esc(agentLabel(a.name))}</option>`).join("")}</select>
-    ${branchCountTool()}${typeof knowledgeTool === "function" ? knowledgeTool() : ""}<span class="sendg"><button class="ghost polishb" id="polishBtn" title="${L("润色：按你的用户画像改写成几个版本，挑一个再发", "Polish: rewritten a few ways with what PGA knows about you; pick one, then send")}">✨</button><button class="primary" id="impSend" ${S.sending ? "disabled" : ""}>${S.sending ? "…" : L("接着聊", "Carry on")}</button></span></div>
+    <select id="chatAgent"><option value="auto">${L("自动", "Auto")}</option>${S.agents.map((a) => `<option value="${esc(a.name)}" ${a.name === S.chatAgent ? "selected" : ""}>${esc(agentLabel(a.name))}</option>`).join("")}</select>
+    ${effortSel(S.imp.key)}${branchCountTool()}${typeof knowledgeTool === "function" ? knowledgeTool() : ""}<span class="sendg"><button class="ghost polishb" id="polishBtn" title="${L("润色：按你的用户画像改写成几个版本，挑一个再发", "Polish: rewritten a few ways with what PGA knows about you; pick one, then send")}">✨</button><button class="primary" id="impSend" ${S.sending ? "disabled" : ""}>${S.sending ? "…" : L("接着聊", "Carry on")}</button></span></div>
     ${d ? `<label class="impmode"><input type="checkbox" id="impResume" ${impResume(d) ? "checked" : ""}><b>${L(`续上原会话（${d.messages} 条消息）`, `Resume the session (${d.messages} messages)`)}</b>
       <span>${L("勾上：原会话还在就在它原来的文件夹里接着用（有缓存时更省）；不在了先读概括，没有概括读全文，之后一直保持这段会话 · 不勾：只带最后几轮", "On: the session itself, in its own folder, while it is still here (cached when warm); else its summary, or its whole text, read once, then kept going · Off: only the last turns")}</span></label>` : ""}</div>`);
-  autoGrow($("#chatText")); compactComposer();
+  autoGrow($("#chatText")); compactComposer(); syncPageTranslation();
 }
 /* an imported conversation in full: your turns (with the pictures you sent), its answers, and above each answer how it got
    there — every tool call, its commentary and thinking, screenshots — folded like Claude Code's; time and tokens below */
@@ -388,9 +389,9 @@ function impTurnsHtml(d) {
     flush();
     if (!(t.text || "").trim()) continue;            // as the branch counts them (pga.chats.imported_turns)
     k += 1;
-    out += t.role === "user" ? PGATree.chat([{ agent: "you", kind: "question", text: t.text, at: t.at, data: {} }], { md }) + (d.session ? thumbs(src, t.images) : "") + `<div class="macts right">${questionBranchButton(k, "imp:" + d.id)}</div>`
-      : (t.how && d.session ? howBlock(t.how, src) : "") + PGATree.chat([{ agent: d.agent, kind: "answer", text: t.text, at: t.at, data: {} }], { md, name: (x) => x.agent })
-        + howMeta(t.how || t) + carry(k);
+    out += t.role === "user" ? PGATree.chat([{ agent: "you", kind: "question", text: t.text, at: t.at, data: {} }], { md, showTime: false }) + (d.session ? thumbs(src, t.images) : "") + `<div class="macts right">${questionBranchButton(k, "imp:" + d.id)}</div>`
+      : (t.how && d.session ? howBlock(t.how, src) : "") + PGATree.chat([{ agent: d.agent, kind: "answer", text: t.text, at: t.at, data: {} }], { md, name: (x) => x.agent, showTime: false })
+        + howMeta(t.how ? { ...t.how, at: t.how.at || t.at } : t) + carry(k);
   }
   flush();
   return `<div style="display:contents" data-file-key="imp:${esc(d.id)}">${out}</div>`;
@@ -421,8 +422,7 @@ async function impSend() {
   if (composerBusy()) return;
   if (capture) knowledgeSet(true, key);
   S.chatTurns[key] = turns.slice(-6); S.chat = key; S.imp = null; S.tlSel = key;
-  S.chatAgent = agent !== "auto" ? agent : name || "auto";
-  if (d.model && (agent === "auto" || agent === CONN[d.agent_type])) S.chatModel = { ...(S.chatModel || {}), [key]: d.model };   // the model it was imported with
+  S.chatAgent = agent;
   const chosen = typeof chatChoiceRead === "function" ? chatChoiceRead(sourceKey) : null;
   if (chosen) {
     S.chatAgent = chosen.agent;
@@ -432,12 +432,37 @@ async function impSend() {
   if (typeof chatChoiceSave === "function") chatChoiceSave(key);
   renderChat(); $("#chatText").value = text; await chatSend(); S.chatTurns[key] = (S.chatTurns[key] || []);
 }
-function isQaFeed(key) { return /^chat:summary-[0-9a-f]{20}-(?:qa|execute)$/.test(key || ""); }
+function isQaFeed(key) { return /^chat:summary-[0-9a-f]{20}-(?:all|qa|execute)$/.test(key || ""); }
 
 // A feed and its workers are different views of the same stored turns.
+function taskFeedOf(key) {
+  const worker = /^chat:mt-([0-9a-f]{20})-(all|qa|execute)-[0-9a-f]{32}$/.exec(key || '');
+  return worker ? 'chat:summary-' + worker[1] + '-all' : null;
+}
+function unifiedFeedKey(key) {
+  return key?.replace(/^(chat:summary-[0-9a-f]{20})-(qa|execute)$/, '$1-all');
+}
 function executionFeedOf(key) {
-  const worker = /^chat:mt-([0-9a-f]{20})-execute-[0-9a-f]{32}$/.exec(key || '');
-  return worker ? 'chat:summary-' + worker[1] + '-execute' : null;
+  return taskFeedOf(key);
+}
+
+// Keep task identity until presentation. A feed window and its worker window
+// can both be open, and several workers can belong to a single feed.
+function runningTasks(rows, uid) {
+  const tasks = new Map(), prefix = uid + ':';
+  for (const row of rows) {
+    const tag = row.tags?.conversation;
+    if (!row.running || !tag?.startsWith(prefix)) continue;
+    const key = tag.slice(prefix.length);
+    if (!key) continue;
+    const at = Number(row.started) * 1000;
+    const id = row.tags.manager_task_id || row.id || key;
+    const old = tasks.get(id);
+    if (old?.at && (!at || old.at <= at)) continue;
+    const feed = taskFeedOf(key);
+    tasks.set(id, {key, feed, title:row.tags.task_title || (feed ? row.prompt : '') || '', at:Number.isFinite(at) && at > 0 ? at : 0});
+  }
+  return [...tasks.values()].sort((a, b) => (a.at || Infinity) - (b.at || Infinity));
 }
 
 async function openSourceChat(key) {
@@ -445,8 +470,7 @@ async function openSourceChat(key) {
   let node;
   if (stage) {
     const taskTitle = task ? S.chatTurns?.[S.chat]?.find(t => t.thread === key && t.role === 'user')?.text?.slice(0, 60) : '';
-    node = stage.P.stOpen(key, {win:stage.n.id, taskTitle});
-    if (node) stage.P.stShow(node.id);
+    node = stage.P.stOpen(key, {win:stage.n.id, taskTitle, continueRight:true});
   } else openFound(key, key.startsWith('c:') ? key.slice(2) : null);
   if (!task || (stage && !node)) return;
   try {
@@ -462,36 +486,38 @@ document.addEventListener('click', e => {
 });
 
 function executionWorkers(key, runs) {
-  const match = /^chat:summary-([0-9a-f]{20})-(execute|qa)$/.exec(key);
-  if (!match) return [];
-  const prefix = S.uid + ":chat:mt-" + match[1] + "-" + match[2] + "-";
+  if (!isQaFeed(key)) return [];
+  const feed = unifiedFeedKey(key), prefix = S.uid + ':';
   const active = new Map();
   for (const r of runs) {
-    const tag = r.tags?.conversation || "";
-    if (!r.finished && (tag.startsWith(prefix) || tag === S.uid + ":" + key)) active.set(tag, r);
+    const tag = r.tags?.conversation || '';
+    if (r.finished || !tag.startsWith(prefix)) continue;
+    const thread = tag.slice(prefix.length);
+    if ((taskFeedOf(thread) || unifiedFeedKey(thread)) === feed) active.set(tag, r);
   }
   return Array.from(active.values());
 }
 function executionChatButton(feed, run) {
   const thread = run.tags.conversation.slice(S.uid.length + 1);
-  if (executionFeedOf(thread) !== feed) return '';
+  if (executionFeedOf(thread) !== unifiedFeedKey(feed)) return '';
   return `<button type="button" class="sm" data-source-chat="${esc(thread)}">${L('打开处理对话', 'Open task chat')}</button>`;
 }
 function executionBars(key, runs) {
   return executionWorkers(key, runs).map(r => {
     const title = r.tags.task_title || r.prompt || L("执行中", "Running");
-    return `<div class="exec-run" title="${esc(title)}"><span class="spin"></span><span>${esc(title)}</span><small>${esc(r.agent || "")}</small>${executionChatButton(key, r)}</div>`;
+    return `<div class="exec-run" title="${esc(title)}"><span class="spin"></span><span>${esc(title)}</span><small>${esc(r.agent || "")}</small>${r.started ? `<b class="st-run-time" data-runat="${Number(r.started) * 1000}">${stDur(Date.now() - r.started * 1000)}</b>` : ''}${executionChatButton(key, r)}</div>`;
   }).join("");
 }
-function paintExecutionMessages(key, runs) {
+function paintExecutionMessages(key, runs, wasFollowing) {
   const list = document.getElementById('execMessages');
   if (!list || list.dataset.feed !== key) return;
   const dialog = document.getElementById('cdlg');
-  const follow = dialog.scrollHeight - dialog.clientHeight - dialog.scrollTop < 80;
-  const active = new Set();
-  for (const run of executionWorkers(key, runs)) {
-    active.add(run.id);
-    let item = Array.from(list.children).find(el => el.dataset.run === run.id);
+  const follow = wasFollowing ?? (dialog && dialog.scrollHeight - dialog.clientHeight - dialog.scrollTop < 80);
+  const existing = new Map(Array.from(list.children, el => [el.dataset.run, el]));
+  const workers = executionWorkers(key, runs);
+  for (const run of workers) {
+    let item = existing.get(run.id);
+    existing.delete(run.id);
     if (!item) {
       item = document.createElement('section');
       item.dataset.run = run.id;
@@ -501,15 +527,39 @@ function paintExecutionMessages(key, runs) {
     }
     item._watch.run = run;
     const card = item.lastElementChild;
-    paintLiveCard(item._watch, card.id, card);
+    const version = liveContentVersion(run);
+    if (item._watch.content !== version || item._watch.box !== card) {
+      paintLiveCard(item._watch, card.id, card);
+      item._watch.content = version;
+    } else {
+      const clock = card.querySelector('.wt');
+      if (clock) clock.textContent = liveSecs(item._watch) + 's';
+      paintWorkEta(item._watch, card.id);
+    }
   }
-  for (const item of Array.from(list.children)) if (!active.has(item.dataset.run)) item.remove();
-  if (follow) dialog.scrollTop = dialog.scrollHeight;
+  if (S.qaPending?.[key]?.some(p => p.taskIds?.length)) {
+    const visible = new Set([...workers.map(r => r.tags.manager_task_id),
+      ...(S.chatTurns[key] || []).map(t => t.manager_task_id)]);
+    S.qaPending[key] = S.qaPending[key].filter(p => !p.taskIds?.some(id => visible.has(id)));
+    if (!S.qaPending[key].length) delete S.qaPending[key];
+  }
+  for (const pending of S.qaPending?.[key] || []) {
+    let item = existing.get(pending.id);
+    existing.delete(pending.id);
+    if (!item) {
+      item = document.createElement('section');
+      item.dataset.run = pending.id;
+      item.innerHTML = `<div class="mine-q">${esc(pending.text)}</div><div class="work"><div class="workhd"><span class="spin"></span><span>${L("正在分配…", "Assigning…")}</span></div></div>`;
+      list.append(item);
+    }
+  }
+  for (const item of existing.values()) item.remove();
+  if (follow && dialog) dialog.scrollTop = dialog.scrollHeight;
 }
 function qaComposer(key) {
   const reply = S.qaReply?.[key];
-  return `<div class="inner">${key.endsWith("-execute") ? `<div id="execRuns">${executionBars(key, S.executionRuns || [])}</div>` : ""}${reply ? `<div class="atts"><span class="att">${L("追问", "Follow up")} · ${esc(reply.title)} <button data-qa-clear>×</button></span></div>` : ""}
-    ${attsHtml()}<div class="cbar">${composeTools()}<textarea id="chatText" rows="1" placeholder="${L("交给管理员分配…", "Ask the manager to assign a task…")}">${esc(S.chatDraft || "")}</textarea>
+  return `<div class="inner"><div id="execRuns">${executionBars(key, S.executionRuns || [])}</div>${reply ? `<div class="atts"><span class="att"><span>${L("追问", "Follow up")} · ${esc(reply.title)}</span><button data-qa-clear aria-label="${L("取消追问", "Cancel follow-up")}">×</button></span></div>` : ""}
+    ${attsHtml()}<div class="cbar">${composeTools()}<textarea id="chatText" rows="1" placeholder="${reply ? L("在这条回答的原对话中追问…", "Follow up in the original conversation…") : L("交给管理员分配…", "Ask the manager to assign a task…")}">${esc(S.chatDraft || "")}</textarea>
     ${effortSel(key)}<button class="primary" id="chatSend">${L("发送", "Send")}</button></div></div>`;
 }
 document.addEventListener("click", e => {
@@ -519,12 +569,19 @@ document.addEventListener("click", e => {
   const run = target.dataset.qaReply;
   if (run) {
     const question = S.chatTurns[S.chat]?.find(t => t.role === "user" && t.run === run);
-    S.qaReply[S.chat] = {run, title:(question?.text || "").slice(0, 60)};
+    S.qaReply[S.chat] = {run:target.dataset.qaVersion || run, title:(question?.text || "").slice(0, 60)};
   } else delete S.qaReply[S.chat];
   renderChat();
   $("#chatText")?.focus();
 });
 
+document.addEventListener("dblclick", e => {
+  const title = e.target.closest("#chead h1");
+  if (title && S.chat && !S.imp && !S.lineView && !S.treeItem && !isQaFeed(S.chat)) {
+    e.preventDefault();
+    void renameChat(S.chat, title.textContent);
+  }
+});
 function renderChat() {
   if (typeof chatChoiceRestore === "function") chatChoiceRestore();
   queueMicrotask(() => { if (typeof renderAccTop === "function") renderAccTop(); });
@@ -544,11 +601,12 @@ function renderChat() {
   const c = chatOf(S.chat), turns = S.chatTurns[S.chat] || [];
   const cc = (S.allChats || []).find((x) => x.key === S.chat);
   const taskTitle = executionFeedOf(S.chat) ? turns.find(t => t.role === 'user')?.text?.slice(0, 60) : '';
-  $("#chead").innerHTML = `<span class="kind">${L("日常对话", "Everyday chat")}</span><h1>${esc(cc?.title || S.chatCtx?.[S.chat]?.title || taskTitle || (S.chat ? L("新对话", "New chat") : L("和 agent 随便聊", "Talk to an agent")))}</h1>
+  const chatHeading = isQaFeed(S.chat) ? L("对话总集", "Conversations") : (cc?.title || S.chatTitles?.[S.chat] || S.chatCtx?.[S.chat]?.title || taskTitle || (S.chat ? L("新对话", "New chat") : L("和 agent 随便聊", "Talk to an agent")));
+  $("#chead").innerHTML = `<span class="kind">${L("日常对话", "Everyday chat")}</span><h1>${esc(chatHeading)}</h1>${window === window.top && S.chat?.startsWith('chat:') ? `<button id="chatProject" title="Ctrl/⌘ + Shift + L">${L('指派分类','Assign category')}</button>` : ''}
 `;
   $("#chead").innerHTML += headActs();
   const notes = turns;
-  $("#cdlgIn").innerHTML = (S.chat ? lineCard() : "") + branchCtx(S.chat) + (!S.chat && !notes.length ? `<div class="chello"><h2>${L("问点什么", "Ask anything")}</h2><div>${L("一次性的、日常的问题在这里问：不会长成树。哪天它变成了一个长期的方向，再把它种成一棵树。", "Everyday, one-off questions go here and do not grow a tree. If one turns into a long-range direction, plant it as a tree.")}</div></div>`
+  $("#cdlgIn").innerHTML = (S.chat ? lineCard() : "") + (typeof chatHistoryControls==='function'?chatHistoryControls(S.chat):'') + branchCtx(S.chat) + (!S.chat && !notes.length ? `<div class="chello"><h2>${L("问点什么", "Ask anything")}</h2><div>${L("一次性的、日常的问题在这里问：不会长成树。哪天它变成了一个长期的方向，再把它种成一棵树。", "Everyday, one-off questions go here and do not grow a tree. If one turns into a long-range direction, plant it as a tree.")}</div></div>`
     : (S.chatSplits?.[S.chat] ? splitHtml(turns) : chatTurnsHtml(turns)) + consolidatedSourcesHtml(S.chat) + (S.sending && S.view === "chats" && !S.chatSplits?.[S.chat] ? (S.multiWork?.key === S.chat ? multiWorkHtml() : workCard()) : ""));
   if (isQaFeed(S.chat)) {
     $("#cdlgIn").insertAdjacentHTML('beforeend', `<div id="execMessages" data-feed="${esc(S.chat)}"></div>`);
@@ -560,11 +618,11 @@ function renderChat() {
       ${composeTools()}<textarea id="chatText" rows="1" placeholder="${L("写点什么…（Enter 发送，Shift+Enter 换行）", "Write something… (Enter sends, Shift+Enter for a new line)")}">${esc(S.chatDraft || "")}</textarea>
       <select id="chatAgent"><option value="auto">${L("自动", "Auto")}</option>${S.agents.map((a) => `<option value="${esc(a.name)}" ${a.name === S.chatAgent ? "selected" : ""}>${esc(agentLabel(a.name))}</option>`).join("")}</select>${effortSel(S.chat || "")}${branchCountTool()}${typeof knowledgeTool === "function" ? knowledgeTool() : ""}
       <span class="sendg"><button class="ghost polishb" id="polishBtn" title="${L("润色：按你的用户画像改写成几个版本，挑一个再发", "Polish: rewritten a few ways with what PGA knows about you; pick one, then send")}">✨</button><button class="primary" id="chatSend">${S.sending || S.regenBusy ? L("排队发送", "Queue") : L("发送", "Send")}</button></span></div></div>`);
-  autoGrow($("#chatText")); compactComposer();
+  autoGrow($("#chatText")); compactComposer(); syncPageTranslation();
   // A branch not talked in yet opens at the point it grew from, once; after that you read where you like.
   const forkView = !!S.chatCtx?.[S.chat]?.branch && !turns.length && !(S.forkSeen ||= {})[S.chat];
   if (forkView) S.forkSeen[S.chat] = true;
-  const box2 = $("#cdlg"); if (S.scrollChat || forkView || (S.sending && following)) { S.scrollChat = false; requestAnimationFrame(() => { box2.scrollTop = box2.scrollHeight; }); } else if (box2) box2.scrollTop = readingTop;
+  const box2 = $("#cdlg"); if (S.scrollChat || forkView || ((S.sending || isQaFeed(S.chat)) && following)) { S.scrollChat = false; requestAnimationFrame(() => { box2.scrollTop = box2.scrollHeight; }); } else if (box2) box2.scrollTop = readingTop;
 }
 // A result can appear in its worker window and in a shared feed. Acknowledge
 // the same durable run in either place, only while its result is being viewed.
@@ -618,6 +676,11 @@ if (window.customElements && window.IntersectionObserver) {
   const readVisible = window.chatReadVisibleResults = () => chatVisibleResults.forEach(el => el.scheduleRead());
   window.addEventListener('focus', readVisible);
   document.addEventListener('visibilitychange', readVisible);
+  document.addEventListener('pointerdown', e => {
+    if (e.button === 0 && e.target.closest?.('#cdlg, #compose')) {
+      chatVisibleResults.forEach(el => chatReadResult(el));
+    }
+  });
   document.addEventListener('pointerup', readVisible);
 }
 /* one turn at a time: the question, the answer (and who gave it, marked when the agent changes), then what you can do
@@ -640,11 +703,11 @@ function chatTurnsHtml(turns, key = S.chat) {
       continue;
     }
     if (t.role === "user") {
-      if (t.note) { out += `<div class="mynote"><span>${L("你记下的", "Your note")}</span><div class="md">${md(t.text)}</div></div>`; continue; }
+      if (t.note) { out += `<div class="mynote"><span>${L("你记下的", "Your note")}</span><div class="md" data-trsrc="${esc(t.text || "")}">${md(t.text)}</div></div>`; continue; }
       if (S.editing && S.editing.run === t.run && S.editing.key === key) { out += editBox(t); continue; }
-      out += (t.run ? `<a class="tanchor" id="t-${t.run}"></a>` : "") + PGATree.chat([{ agent: "you", kind: "question", text: String(t.text || "").split("\n\n[运行中补充]\n")[0], at: t.at, data: {} }], { md }) + (t.question_images?.length ? `<div class="thumbs">${t.question_images.map(url=>`<img loading="lazy" src="${esc(url)}" alt="${L("附图","Attached image")}">`).join("")}</div>` : "") + userActs(t, actionKey, turns[i - 1]?.thread === t.thread && turns[i - 1]?.role === "agent" ? turns[i - 1].run : "");
+      out += (t.run ? `<a class="tanchor" id="t-${t.run}"></a>` : "") + PGATree.chat([{ agent: "you", kind: "question", text: String(t.text || "").split("\n\n[运行中补充]\n")[0], at: t.at, data: {} }], { md, showTime: false }) + (t.question_images?.length ? `<div class="thumbs">${t.question_images.map(url=>`<img loading="lazy" src="${esc(url)}" alt="${L("附图","Attached image")}">`).join("")}</div>` : "") + userActs(t, actionKey, turns[i - 1]?.thread === t.thread && turns[i - 1]?.role === "agent" ? turns[i - 1].run : "");
       const supplements = String(t.text || '').split('\n\n[运行中补充]\n').slice(1);
-      if (supplements.length) out += `<div class="question-supplements">${supplements.map(text => `<div class="question-supplement"><span>${L('运行中补充', 'Added during task')}</span><div class="md">${md(text)}</div></div>`).join('')}</div>`;
+      if (supplements.length) out += `<div class="question-supplements">${supplements.map(text => `<div class="question-supplement"><span>${L('运行中补充', 'Added during task')}</span><div class="md" data-trsrc="${esc(text)}">${md(text)}</div></div>`).join('')}</div>`;
       continue;
     }
     const who = t.agent && t.agent !== "-" ? agentLabel(t.agent) : "AI";
@@ -656,12 +719,13 @@ function chatTurnsHtml(turns, key = S.chat) {
     if (!paired && !side) out += procBlock(t);
     const result = paired ? secondPairHtml(t)
       : side ? sideBySide(t)
-      : PGATree.chat([{ agent: who, kind: "answer", text: t.text || (t.error ? "⚠ " + t.error : ""), at: t.at, data: {model: t.model} }], { md, name: (x) => x.agent });
-    out += t.result_unread ? `<pga-task-result style="display:block" data-uid="${esc(S.uid)}" data-run="${esc(t.run)}">${result}</pga-task-result>` : result;
-    out += replyMeta(t);
-    if (!t.run) continue;
-    out += replyActs(t, actionKey);
-    if (t.thread) out += `<button class="txt" data-qa-reply="${esc(t.run)}">${L("追问这条回答", "Follow up on this answer")}</button>`;
+      : PGATree.chat([{ agent: who, kind: "answer", text: t.text || (t.error ? "⚠ " + t.error : ""), at: t.at, data: {model: t.model} }], { md, name: (x) => x.agent, showTime: false });
+    const answer = t.result_unread ? `<pga-task-result style="display:block" data-uid="${esc(S.uid)}" data-run="${esc(t.run)}">${result}</pga-task-result>` : result;
+    out += isQaFeed(key) || taskFeedOf(key)
+      ? `<div style="display:contents" data-preview-thread="${esc(t.thread || key)}">${answer}</div>`
+      : answer;
+    if (!t.run) { out += replyMeta(t); continue; }
+    out += `<div class="reply-footer">${replyMeta(t)}${replyActs(t, actionKey)}</div>`;
     if (S.regenBusy === t.run) out += workCard();
 
   }
@@ -669,10 +733,10 @@ function chatTurnsHtml(turns, key = S.chat) {
 }
 function secondHtml(first, x) {
   return `<div class="second"><div class="sh"><b>${L("第二意见", "Second opinion")}</b> · ${esc(x.agent)}${x.model ? ` <span class="dimt">${esc(x.model)}</span>` : ""}</div>
-    ${x.answer ? `<div class="sx"><div class="label">${L("合起来看", "Taken together")}</div><div class="ct md" data-i18n="1">${md(x.answer)}</div><button type="button" class="trbtn" data-trsrc="${esc(x.answer)}" title="${L("翻译", "Translate")}">译</button></div>` : ""}
+    ${x.answer ? `<div class="sx"><div class="label">${L("合起来看", "Taken together")}</div><div class="ct md" data-i18n="1" data-trsrc="${esc(x.answer)}">${md(x.answer)}</div></div>` : ""}
     ${(x.agree || []).length ? `<div class="sx"><div class="label">${L("两边都同意", "Both agree")}</div><ul>${x.agree.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></div>` : ""}
     ${(x.differ || []).length ? `<div class="sx"><div class="label">${L("不一样的地方", "Where they differ")}</div><table><tr><th></th><th>${esc(first)}</th><th>${esc(x.agent)}</th></tr>${x.differ.map((d) => `<tr><td>${esc(d.point)}</td><td>${esc(d.a)}</td><td>${esc(d.b)}</td></tr>`).join("")}</table></div>` : ""}
-    <details><summary>${L(`${esc(x.agent)} 的原话`, `${esc(x.agent)}'s own answer`)}</summary><div class="ct md" data-i18n="1">${md(x.text)}</div><button type="button" class="trbtn" data-trsrc="${esc(x.text)}" title="${L("翻译", "Translate")}">译</button></details></div>`;
+    <details><summary>${L(`${esc(x.agent)} 的原话`, `${esc(x.agent)}'s own answer`)}</summary><div class="ct md" data-i18n="1" data-trsrc="${esc(x.text)}">${md(x.text)}</div></details></div>`;
 }
 // What a branch grew from is shown as the conversation it is, not in a box to open: its turns, then a line where this
 // one starts. The agent reads all of them; a very long past shows its latest turns.
@@ -696,29 +760,204 @@ function stageNodeOf() {                            // the stage page this conve
 async function secondOpinion(run, key, anchor) { return startSplit(run, key, null, anchor); }
 function secondPairHtml(t) {
   const x = t.second;
-  const column = (agent, model, text, effort) => `<section class="sbc"><div class="sbh"><b>${esc(agentLabel(agent || "AI"))}</b><span>${esc(runEffortLabel(effort))}</span>${model ? `<span>${esc(model)}</span>` : ""}</div><div class="ct md">${md(text || "")}</div></section>`;
+  const column = (agent, model, text, effort) => `<section class="sbc"><div class="sbh"><b>${esc(agentLabel(agent || "AI"))}</b><span>${esc(runEffortLabel(effort))}</span>${model ? `<span>${esc(model)}</span>` : ""}</div><div class="ct md" data-trsrc="${esc(text || "")}">${md(text || "")}</div></section>`;
   return `<div class="sbs second-pair" style="--n:2">${column(t.agent, t.model, t.text || t.error, t.how?.effort || t.effort)}${x ? column(x.agent, x.model, x.text, x.effort) : `<section class="sbc" aria-live="polite"><div class="sbh"><b>${L("第二意见", "Second opinion")}</b></div><span class="spin"></span> ${L("另一个 agent 正在回答…", "Another agent is answering…")}</section>`}</div>`;
 }
-/* translate one piece of output in place: toggles between the original and a cached translation; direction is
-   picked from the text itself (has CJK → English, else → Chinese), independent of the page's own language */
-async function toggleTranslate(btn) {
-  const box = btn.previousElementSibling?.classList?.contains("ct") ? btn.previousElementSibling : btn.closest(".sx, .cb")?.querySelector(".ct");
-  if (!box) return;
-  if (btn.dataset.state === "tr") { box.innerHTML = btn.dataset.orig; btn.dataset.state = ""; btn.classList.remove("on"); return; }
-  if (btn.dataset.trHtml) { btn.dataset.orig = box.innerHTML; box.innerHTML = btn.dataset.trHtml; btn.dataset.state = "tr"; btn.classList.add("on"); return; }
-  const src = btn.dataset.trsrc || ""; if (!src.trim()) return;
-  btn.disabled = true;
+/* Whole-page one-way translation: Chinese stays untouched by default; only English messages translate to Chinese. */
+function needsEnToZh(text) {
+  const raw = String(text || "").trim();
+  if (raw.length < 2) return false;
+  const plain = raw.replace(/```[\s\S]*?```|`[^`\n]+`|https?:\/\/\S+/g, " ");
+  if (!/[A-Za-z]{3,}/.test(plain)) return false;
+  const cjk = (plain.match(/[㐀-䶿一-鿿豈-﫿]/g) || []).length;
+  if (cjk === 0) return true;
+  const words = (plain.match(/[A-Za-z]{2,}/g) || []).length;
+  return words >= 8 && cjk / (cjk + words) < 0.12;
+}
+function splitTranslateChunks(text, limit = 4500) {
+  const s = String(text || "");
+  if (s.length <= limit) return [{ text: s, sep: "" }];
+  const out = [];
+  const push = (piece, sep) => {
+    const last = out[out.length - 1];
+    if (last && last.text.length + sep.length + piece.length <= limit) { last.text += sep + piece; return; }
+    out.push({ text: piece, sep: out.length ? sep : "" });
+  };
+  const paras = s.split("\n\n");
+  for (let i = 0; i < paras.length; i++) {
+    const para = paras[i], psep = i ? "\n\n" : "";
+    if (para.length <= limit) { push(para, psep); continue; }
+    const lines = para.split("\n");
+    for (let j = 0; j < lines.length; j++) {
+      const line = lines[j], lsep = j ? "\n" : psep;
+      if (line.length <= limit) { push(line, lsep); continue; }
+      for (let k = 0; k < line.length; k += limit) push(line.slice(k, k + limit), k ? "" : lsep);
+    }
+  }
+  return out;
+}
+function pageTrKey() {
+  if (S.view === "tree") return "tree:" + (S.aim || "");
+  return S.lineView ? "line:" + S.lineView : S.imp ? "imp:" + S.imp.cid : (S.chat || "new");
+}
+function pageTrRoot() {
+  return S.view === "tree" ? $("#dlgIn") : $("#cdlgIn");
+}
+function pageTranslateOn(key = pageTrKey()) {
+  return !!S.pageTr?.[key];
+}
+function pageTrButtonTitle(on = pageTranslateOn(), busy = !!S.pageTrBusy) {
+  if (busy) return L("正在将本页英文翻译为中文（点击取消）", "Translating English on this page to Chinese (click to cancel)");
+  return on ? L("已翻译整页英文（点击恢复原文）", "Showing Chinese translation for English messages (click to restore original)")
+    : L("翻译整页（仅将英文译为中文，中文保持不变）", "Translate page (English to Chinese only; Chinese stays untouched)");
+}
+function pageTrButtonHtml() {
+  const on = pageTranslateOn(), busy = !!S.pageTrBusy, title = esc(pageTrButtonTitle(on, busy));
+  return `<button type="button" class="sm ghost page-tr-btn ${on ? "on" : ""} ${busy ? "busy" : ""}" data-page-tr aria-pressed="${on}" aria-label="${title}" title="${title}">${busy ? "译…" : "译"}</button>`;
+}
+function updatePageTranslateUi() {
+  const on = pageTranslateOn(), busy = !!S.pageTrBusy, title = pageTrButtonTitle(on, busy), label = busy ? "译…" : "译";
+  document.querySelectorAll("[data-page-tr]").forEach((btn) => {
+    btn.classList.toggle("on", on);
+    btn.classList.toggle("busy", busy);
+    btn.setAttribute("aria-pressed", String(on));
+    btn.setAttribute("aria-label", title);
+    btn.title = title;
+    btn.textContent = label;
+  });
+  window.dispatchEvent(new CustomEvent("pga:pagetr", { detail: { on, busy, title, label } }));
+}
+function restorePageTranslation() {
+  const root = pageTrRoot();
+  if (!root) return;
+  root.querySelectorAll('[data-tr-applied="1"]').forEach((box) => {
+    if (box.dataset.trOrig != null) box.innerHTML = box.dataset.trOrig;
+    delete box.dataset.trApplied;
+    delete box.dataset.trOrig;
+  });
+}
+function applyCachedPageTranslation() {
+  const root = pageTrRoot(), cache = S.pageTrCache;
+  if (!root || !cache?.size) return;
+  root.querySelectorAll("[data-trsrc]").forEach((box) => {
+    const src = box.dataset.trsrc || "";
+    if (!needsEnToZh(src)) return;
+    const translated = cache.get(src);
+    if (!translated || box.dataset.trApplied === "1") return;
+    box.dataset.trOrig = box.innerHTML;
+    box.innerHTML = box.classList.contains("md") ? md(translated) : esc(translated);
+    box.dataset.trApplied = "1";
+  });
+}
+async function applyPageTranslation(notifyIfNone = false) {
+  const key = pageTrKey(), root = pageTrRoot();
+  if (!root || !pageTranslateOn(key)) return;
+  S.pageTrCache ||= new Map();
+  S.pageTrInflight ||= new Set();
+  applyCachedPageTranslation();
+  const english = [];
+  const seen = new Set();
+  root.querySelectorAll("[data-trsrc]").forEach((box) => {
+    const src = box.dataset.trsrc || "";
+    if (!needsEnToZh(src)) return;
+    english.push(src);
+    seen.add(src);
+  });
+  if (!english.length) {
+    if (notifyIfNone) toast(L("当前页面没有需要翻译的英文内容", "No English content to translate on this page"));
+    return;
+  }
+  const missing = [...seen].filter((src) => !S.pageTrCache.has(src) && !S.pageTrInflight.has(src));
+  if (!missing.length) return;
+  const gen = S.pageTrGen = (S.pageTrGen || 0) + 1;
+  const ctrl = S.pageTrAbort = new AbortController();
+  missing.forEach((src) => S.pageTrInflight.add(src));
+  S.pageTrBusy = true;
+  updatePageTranslateUi();
+  const entries = missing.map((src) => {
+    const parts = splitTranslateChunks(src);
+    return { src, parts, results: parts.map((p) => p.text) };
+  });
+  const jobs = [];
+  entries.forEach((entry, ei) => {
+    entry.parts.forEach((part, pi) => {
+      if (needsEnToZh(part.text)) jobs.push({ ei, pi, text: part.text });
+    });
+  });
+  const remaining = new Map(entries.map((entry, ei) => [ei, jobs.filter((j) => j.ei === ei).length]));
+  let translatedCount = 0, failed = false;
+  const finishEntry = (ei) => {
+    const entry = entries[ei];
+    const joined = entry.parts.map((p, pi) => p.sep + (entry.results[pi] || p.text)).join("");
+    if (joined && joined.trim() !== entry.src.trim()) {
+      S.pageTrCache.set(entry.src, joined);
+      translatedCount += 1;
+    }
+  };
   try {
-    const lang = /[㐀-鿿]/.test(src) ? "en" : "zh";
-    const r = await api(`/v1/users/${S.uid}/i18n`, { body: { texts: [src], lang } });
-    const out = (r.texts || [])[0];
-    if (!out) { toast(L("翻译失败", "Translation failed")); return; }
-    btn.dataset.orig = box.innerHTML;
-    btn.dataset.trHtml = box.classList.contains("md") ? md(out) : esc(out);
-    box.innerHTML = btn.dataset.trHtml;
-    btn.dataset.state = "tr"; btn.classList.add("on");
-  } catch (err) { toast(err.message); }
-  finally { btn.disabled = false; }
+    let i = 0;
+    while (i < jobs.length) {
+      if (gen !== S.pageTrGen || !pageTranslateOn(key) || ctrl.signal.aborted) return;
+      const batch = [];
+      let chars = 0;
+      while (i < jobs.length && batch.length < 16 && (batch.length === 0 || chars + jobs[i].text.length <= 8000)) {
+        batch.push(jobs[i]);
+        chars += jobs[i].text.length;
+        i += 1;
+      }
+      const r = await api(`/v1/users/${S.uid}/i18n`, { body: { texts: batch.map((j) => j.text), lang: "zh" }, signal: ctrl.signal });
+      if (gen !== S.pageTrGen || !pageTranslateOn(key) || ctrl.signal.aborted) return;
+      const outs = r?.texts || [];
+      let ready = false;
+      batch.forEach((job, idx) => {
+        if (outs[idx]) entries[job.ei].results[job.pi] = outs[idx];
+        const left = (remaining.get(job.ei) || 1) - 1;
+        remaining.set(job.ei, left);
+        if (left === 0) { finishEntry(job.ei); ready = true; }
+      });
+      if (ready) applyCachedPageTranslation();
+    }
+  } catch (err) {
+    if (err?.name !== "AbortError") { failed = true; toast(err.message || L("翻译失败", "Translation failed")); }
+  } finally {
+    missing.forEach((src) => S.pageTrInflight?.delete(src));
+    if (S.pageTrAbort === ctrl) S.pageTrAbort = null;
+    if (!S.pageTrInflight?.size) S.pageTrBusy = false;
+    updatePageTranslateUi();
+    if (notifyIfNone && !failed && !ctrl.signal.aborted && gen === S.pageTrGen && translatedCount === 0) {
+      toast(L("翻译失败，请稍后重试", "Translation failed, please try again"));
+    }
+  }
+}
+function syncPageTranslation() {
+  const key = pageTrKey();
+  if (S.pageTrLastKey !== key) {
+    S.pageTrLastKey = key;
+    S.pageTrGen = (S.pageTrGen || 0) + 1;
+    S.pageTrAbort?.abort();
+    S.pageTrAbort = null;
+    S.pageTrInflight?.clear();
+    S.pageTrBusy = false;
+  }
+  updatePageTranslateUi();
+  if (pageTranslateOn(key)) {
+    applyCachedPageTranslation();
+    applyPageTranslation(false);
+  }
+}
+function togglePageTranslate() {
+  const key = pageTrKey();
+  S.pageTr ||= {};
+  const next = !S.pageTr[key];
+  S.pageTr[key] = next;
+  S.pageTrGen = (S.pageTrGen || 0) + 1;
+  S.pageTrAbort?.abort();
+  S.pageTrAbort = null;
+  S.pageTrInflight?.clear();
+  S.pageTrBusy = false;
+  if (!next) { restorePageTranslation(); updatePageTranslateUi(); return; }
+  updatePageTranslateUi();
+  return applyPageTranslation(true);
 }
 /* on the stage, 从这里继续 grows a branch window to the right of this one, in its tree (the stage makes it); elsewhere the
    page turns to the new branch */
@@ -751,8 +990,6 @@ async function chatBranch(run, from, tree = true) {
   try {
     const options = typeof branchOptions === 'function' ? branchOptions(window) : null;   // carry on with the agent, model and effort used here
     const r = await api(`/v1/users/${S.uid}/chats/branch`, {body:{from:source,upto:run,...(options ? {options} : {})}});
-    const choice = r.replay?.options || options;
-    if (choice) store.set(chatChoiceStorage(r.key), JSON.stringify(choice));
     if (r.replay) tab.sessionStorage.setItem(questionReplayKey(r.key), r.replay.text);
     chatBranchCreated(source, r, run);
     const url = new URL(location.href); url.searchParams.set('view','chats'); url.searchParams.set('c',r.key);
@@ -791,4 +1028,118 @@ function compactComposer() {
   const usage=groups[1].querySelector('.composer-usage-wrap,[data-inline-usage]');if(usage)groups[1].append(usage);
   for(const group of groups)if(group.children.length)panel.append(group);
   styleComposerSelects(panel);
+  if(typeof setupComposerOverflow==='function')setupComposerOverflow(bar);
+}
+
+let composerOverflowRO = null, composerOverflowBound = false;
+function syncComposerOverflowActive(panel) {
+  const st = panel?._composerOverflow; if (!st) return;
+  const active = [...st.popover.children].some(el => !el.hidden && (el.matches?.('.on,.on2,[aria-pressed="true"],[aria-expanded="true"]') || el.querySelector?.('small')));
+  st.trigger.classList.toggle('has-active', active);
+}
+function closeComposerOverflow(restoreFocus = false) {
+  document.querySelectorAll('.composer-overflow-wrap.is-open').forEach(wrap => {
+    const trigger = wrap.querySelector('[data-composer-overflow]'), popover = wrap.querySelector('[data-composer-overflow-panel]');
+    if (popover) popover.hidden = true;
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    wrap.classList.remove('is-open');
+    if (restoreFocus && trigger?.isConnected) trigger.focus();
+  });
+}
+function fitComposerToolbar(bar = document.querySelector('#ccomp .cbar.compact-composer')) {
+  const panel = bar?.querySelector('.composer-options'), st = panel?._composerOverflow;
+  if (!panel || !st || !(panel.clientWidth > 0)) return;
+  const wasOpen = st.wrap.classList.contains('is-open');
+  const setEmpty = g => { if (g) g.classList.toggle('is-empty', ![...g.children].some(el => !el.hidden && el.tagName !== 'SELECT')); };
+  for (const el of st.input) if (st.inputGroup) st.inputGroup.append(el);
+  for (const el of st.assist) if (st.assistGroup) st.assistGroup.append(el);
+  panel.classList.remove('composer-compact-quota', 'composer-compact-effort', 'composer-compact-model');
+  setEmpty(st.inputGroup); setEmpty(st.assistGroup);
+  st.wrap.hidden = true;
+  const overflows = () => panel.scrollWidth > panel.clientWidth + 1;
+  if (overflows()) {
+    if (panel.querySelector('.composer-quota-summary')) panel.classList.add('composer-compact-quota');
+    if (overflows()) {
+      st.wrap.hidden = false;
+      for (let i = st.assist.length - 1; i >= 0 && overflows(); i--) {
+        if (st.assist[i].hidden) continue;
+        st.popover.prepend(st.assist[i]);
+        setEmpty(st.assistGroup);
+      }
+      if (overflows() && panel.querySelector('.composer-effort')) panel.classList.add('composer-compact-effort');
+      if (overflows() && panel.querySelector('.composer-model-name')) panel.classList.add('composer-compact-model');
+      for (let i = st.input.length - 1; i >= 0 && overflows(); i--) {
+        if (st.input[i].hidden) continue;
+        st.popover.prepend(st.input[i]);
+        setEmpty(st.inputGroup);
+      }
+      if (!st.popover.children.length) st.wrap.hidden = true;
+    }
+  }
+  syncComposerOverflowActive(panel);
+  if (st.wrap.hidden) {
+    st.popover.hidden = true; st.trigger.setAttribute('aria-expanded', 'false'); st.wrap.classList.remove('is-open');
+  } else if (wasOpen) {
+    st.popover.hidden = false; st.trigger.setAttribute('aria-expanded', 'true'); st.wrap.classList.add('is-open');
+  }
+}
+function setupComposerOverflow(bar) {
+  const panel = bar?.querySelector('.composer-options');
+  if (!panel || panel._composerOverflow) return;
+  const inputGroup = panel.querySelector('.composer-input-tools');
+  const assistGroup = panel.querySelector('.composer-assist-tools');
+  const wrap = document.createElement('span'); wrap.className = 'composer-overflow-wrap'; wrap.hidden = true;
+  const trigger = document.createElement('button'); trigger.type = 'button'; trigger.className = 'ghost ctool composer-overflow-trigger';
+  trigger.setAttribute('data-composer-overflow', ''); trigger.setAttribute('aria-haspopup', 'true'); trigger.setAttribute('aria-expanded', 'false');
+  const label = L('更多工具', 'More tools'); trigger.setAttribute('aria-label', label); trigger.title = label;
+  trigger.innerHTML = ICO('<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>');
+  const popover = document.createElement('div'); popover.className = 'composer-overflow-popover';
+  popover.setAttribute('data-composer-overflow-panel', ''); popover.setAttribute('role', 'toolbar'); popover.setAttribute('aria-label', label); popover.hidden = true;
+  wrap.append(trigger, popover); panel.append(wrap);
+  panel._composerOverflow = {
+    wrap, trigger, popover, inputGroup, assistGroup,
+    input: [...(inputGroup?.children || [])].filter(el => el.tagName !== 'SELECT'),
+    assist: [...(assistGroup?.children || [])].filter(el => el.tagName !== 'SELECT'),
+  };
+  if (!composerOverflowBound && typeof document.addEventListener === 'function') {
+    composerOverflowBound = true;
+    document.addEventListener('click', e => {
+      const btn = e.target.closest?.('[data-composer-overflow]');
+      if (btn) {
+        const w = btn.closest('.composer-overflow-wrap'), p = w?.querySelector('[data-composer-overflow-panel]');
+        if (!w || !p) return;
+        const open = !p.hidden;
+        if (typeof closeInlineUsage === 'function') document.querySelectorAll('.composer-usage-wrap.is-open').forEach(x => closeInlineUsage(x));
+        closeComposerOverflow();
+        if (!open) { p.hidden = false; btn.setAttribute('aria-expanded', 'true'); w.classList.add('is-open'); }
+        return;
+      }
+      const inPop = e.target.closest?.('.composer-overflow-popover button');
+      if (inPop) {
+        const owner = inPop.closest('.composer-options');
+        setTimeout(() => { closeComposerOverflow(); syncComposerOverflowActive(owner); }, 0);
+      }
+    });
+    document.addEventListener('pointerdown', e => {
+      if (!e.target.closest?.('.composer-overflow-wrap, .pga-select-menu')) closeComposerOverflow();
+    }, true);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && document.querySelector('.composer-overflow-wrap.is-open')) {
+        closeComposerOverflow(true); e.preventDefault(); e.stopImmediatePropagation();
+      }
+    }, true);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('blur', () => closeComposerOverflow());
+  }
+  if (typeof ResizeObserver === 'function') {
+    if (composerOverflowRO) composerOverflowRO.disconnect();
+    let width;
+    composerOverflowRO = new ResizeObserver(([entry]) => {
+      if (width === entry.contentRect.width) return;
+      width = entry.contentRect.width;
+      fitComposerToolbar(bar);
+    });
+    composerOverflowRO.observe(bar);
+  }
+  fitComposerToolbar(bar);
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => fitComposerToolbar(bar));
 }

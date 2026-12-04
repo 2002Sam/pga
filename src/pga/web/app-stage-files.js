@@ -30,6 +30,7 @@ function stFileHtml(n) {
 }
 function stFileFrame(n, el) {
   const f = el.querySelector('iframe');
+  el.classList.toggle('st-pdf-reader', readingPDFSource(n.file.path));
   const q = new URLSearchParams({node: n.id, as: n.file.uid, path: n.file.path});
   if (n.file.key) q.set('key', n.file.key);
   if (n.file.web) q.set('web', '1');

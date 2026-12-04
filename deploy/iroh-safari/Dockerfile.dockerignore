@@ -1,0 +1,7 @@
+**
+!src/
+!src/pga/
+!src/pga/__init__.py
+!src/pga/mesh/
+!src/pga/mesh/__init__.py
+!src/pga/mesh/iroh_*.py

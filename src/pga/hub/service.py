@@ -101,8 +101,9 @@ class HubService:
         existing = {c.external_id: c for c in self.session.scalars(
             select(AgentConversation).where(AgentConversation.linked_agent_id == agent.id))}
         new = changed = 0
+        deleted = set((agent.config or {}).get("deleted_external_ids", []))
         for c in convs:
-            if not c.turns:
+            if not c.turns or c.external_id[:300] in deleted:
                 continue
             ex = excerpt(c.turns)
             title = (c.title or "").strip()[:300] or ex.split("\n", 1)[0][6:90]

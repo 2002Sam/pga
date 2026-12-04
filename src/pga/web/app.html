@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PGA</title>
-<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=witch-cat-orange-1">
-<link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png?v=witch-cat-orange-1">
-<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=witch-cat-orange-1">
-<link rel="manifest" href="/manifest.webmanifest?v=witch-cat-orange-1">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=pga-hat-lettering-1">
+<link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png?v=pga-hat-lettering-1">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=pga-hat-lettering-1">
+<link rel="manifest" href="/manifest.webmanifest?v=pga-hat-lettering-1">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=DM+Sans:wght@400;500;600&family=Cormorant+Garamond:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
 <script src="/ui/vendor-marked-12.0.2.js"></script>
@@ -16,24 +16,19 @@
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-<script src="/ui/shell.js"></script>
-<script src="/ui/tree.js"></script>
+<script src="/ui/shell.js?v=minimal-settings-1"></script>
+<script src="/ui/tree.js?v=turn-time-20261127"></script>
 <script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
-<link rel="stylesheet" href="/ui/app.css?v=chat-marks-2">
+<link rel="stylesheet" href="/ui/app.css?v=device-pairing-2">
 <link rel="stylesheet" href="/ui/reader.css?v=document-tools-20261117">
-<link rel="stylesheet" href="/ui/reading.css?v=pdf-selection-side-1">
-<link rel="stylesheet" href="/ui/skins.css">
-<link rel="stylesheet" href="/ui/model-settings.css?v=4">
+<link rel="stylesheet" href="/ui/reading.css?v=pdf-open-system-20261127">
+<link rel="stylesheet" href="/ui/skins.css?v=focused-tab-2">
+<link rel="stylesheet" href="/ui/model-settings.css?v=device-pairing-2">
+<link rel="stylesheet" href="/ui/notifications.css?v=4">
 </head>
 <body>
 <div class="boot" id="boot" role="status">
-  <div class="boot-scene" aria-hidden="true">
-    <div class="boot-wind"><i></i><i></i><i></i></div>
-    <div class="boot-rider">
-      <div class="boot-trail"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <img class="boot-cat" data-src="/icons/witch-cat-broom.webp?v=1" width="960" height="640" decoding="async" fetchpriority="high" alt="">
-    </div>
-  </div>
+  <img class="boot-loading-m" width="96" height="96" decoding="async" alt="">
   <div class="boot-t">PGA</div>
   <div class="boot-caption">正在打开工作台</div>
 </div>
@@ -41,22 +36,22 @@
 (function () { const b = document.getElementById("boot"), t0 = performance.now(); let done = false;
   let embed = false; try { embed = new URLSearchParams(location.search).has("embed") || window.self !== window.top; } catch { embed = true; }
   if (embed) { b.remove(); window.pgaBootDone = () => {}; return; }
-  const cat = b.querySelector('.boot-cat');
-  cat.addEventListener('error', () => { cat.src = '/icons/logo-128.png?v=witch-cat-orange-1'; cat.classList.add('fallback'); }, { once: true });
-  cat.src = cat.dataset.src;   // embedded conversation windows never request the splash artwork
+  b.querySelector('.boot-loading-m').src = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? '/icons/mm2-loading-still.png' : '/icons/mm2-loading.webp';
   b.querySelector('.boot-caption').textContent = window.PGAShell?.L('正在打开工作台', 'Opening your workspace') || '正在打开工作台';
   window.pgaBootDone = () => { if (done) return; done = true;
     setTimeout(() => { b.classList.add("out"); setTimeout(() => b.remove(), 520); }, Math.max(0, 1600 - (performance.now() - t0))); };
   setTimeout(window.pgaBootDone, 10000);   // never stuck behind it
 })();</script>
 <div class="app">
+  <button type="button" id="workspaceSettings" aria-controls="vSettings" title="设置" aria-label="设置"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.6 2.3-1.6.9L5 5.6 2.7 9.4l1.8 1.7v1.8l-1.8 1.7L5 18.4l2.3-.6 1.6.9.6 2.3h5l.6-2.3 1.6-.9 2.3.6 2.3-3.8-1.8-1.7v-1.8l1.8-1.7L19 5.6l-2.3.6-1.6-.9-.6-2.3z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
   <button id="unfold" title="展开">»</button><div class="split" data-split="railw"></div>
   <aside class="rail">
-    <div class="brand"><a id="home" href="/" style="display:contents;color:inherit"><img src="/icons/logo-128.png?v=witch-cat-orange-1" alt="PGA 魔女猫"><span class="t">PGA</span></a><span class="pulse" id="pulse"></span><button class="ghost fold" id="fold" title="收起 / 展开">«</button></div>
+    <div class="brand"><a id="home" href="/" style="display:contents;color:inherit"><img src="/icons/logo-128.png?v=pga-hat-lettering-1" alt="PGA 魔女猫"><span class="t">PGA</span></a><span class="pulse" id="pulse"></span><button class="ghost fold" id="fold" title="收起 / 展开">«</button></div>
     <section class="clist" id="clist"></section>
     <div class="bars" id="bars" hidden></div>
     <div class="foot">
-      <a href="#" id="toStage" data-view="stage"><svg viewBox="0 0 24 24"><path d="M3 5h18M3 19h18"/><rect x="5" y="8" width="6" height="8" rx="1.2"/><rect x="13" y="8" width="6" height="8" rx="1.2"/></svg><span data-l="对话窗口|Windows">对话窗口</span></a>
+      <a href="#" id="toStage" data-view="stage"><svg viewBox="0 0 24 24"><path d="M3 5h18M3 19h18"/><rect x="5" y="8" width="6" height="8" rx="1.2"/><rect x="13" y="8" width="6" height="8" rx="1.2"/></svg><span data-l="返回画布|Back to canvas">返回画布</span></a>
       <a href="#" id="toLib" data-view="home"><svg viewBox="0 0 24 24"><path d="M4 5h6v14H4zM14 5h6v14h-6z"/></svg><span data-l="模型与知识库|Models and library">模型与知识库</span></a>
       <a href="#" id="toGraph" data-view="graph"><svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="12" cy="17" r="2.6"/><path d="M8 8l2.8 7M16.4 7.6 13.4 15M8.2 7h7.6"/></svg><span data-l="世界树|World tree">世界树</span></a>
       <a href="#" id="toNotes" data-view="notes"><svg viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5z"/><path d="M14 3v5h5"/><path d="M8 13h8M8 17h5"/></svg><span data-l="计划|Plans">计划</span></a>
@@ -86,83 +81,120 @@
   <main class="view" id="vGraph" hidden><canvas id="gcv"></canvas><div id="g3d" hidden></div><div id="g3dlab"></div><div class="gbar card" id="gbar"></div><aside class="gside card" id="gside" hidden></aside><div class="gtip" id="gtip" hidden></div></main>
   <main class="view" id="vLooks" hidden><div class="looks" id="looksBody"></div></main>
   <main class="view" id="vStage" hidden></main>
+  <main class="view" id="vSettings" hidden>
+    <nav class="settings-nav" aria-labelledby="settingsHeading">
+      <button type="button" id="settingsBack" data-l="← 返回|← Back">← 返回</button>
+      <h1 id="settingsHeading" data-l="设置|Settings">设置</h1>
+      <button type="button" data-section="general" data-l="界面与外观|Appearance">界面与外观</button>
+      <button type="button" data-section="models" data-l="模型与 API|Models &amp; API">模型与 API</button>
+      <button type="button" data-section="fonts" data-l="字体|Fonts">字体</button>
+      <button type="button" data-section="devices" data-l="多设备协同|Devices">多设备协同</button>
+      <button type="button" data-standalone-chat aria-controls="vChats" data-l="独立对话|Standalone chat">独立对话</button>
+    </nav>
+    <div class="settings-content">
+      <section id="generalSettings" data-settings-pane="general"><h2 data-l="界面与外观|Appearance">界面与外观</h2><div id="settingsPreferences"></div></section>
+      <section id="modelSettings" data-settings-pane="models" hidden><h2 data-l="模型与 API|Models &amp; API">模型与 API</h2><div id="modelsBox"></div></section>
+      <section data-settings-pane="fonts" hidden><h2 data-l="字体|Fonts">字体</h2><div id="fontPreferences"></div></section>
+      <section data-settings-pane="devices" hidden><h2 data-l="多设备协同|Devices">多设备协同</h2>
+        <form id="devicePairing">
+          <label for="devicePairCode" data-l="设备配对码|Device pairing code">设备配对码</label>
+          <input id="devicePairCode" type="password" autocomplete="off" placeholder="粘贴另一台设备生成的配对码">
+          <button type="submit" class="primary" data-l="配对|Pair">配对</button>
+          <button type="button" class="sm" id="deviceInvite" data-l="生成配对码|Generate code">生成配对码</button>
+          <div id="deviceInvitation" hidden><textarea readonly aria-label="配对码"></textarea>
+            <button type="button" class="sm" data-l="复制配对码|Copy code">复制配对码</button></div>
+          <p role="status" id="devicePairStatus"></p>
+        </form>
+        <div class="device-settings-bar"><span role="status" id="deviceSettingsStatus"></span><button type="button" class="sm" data-devices-refresh data-l="刷新|Refresh">刷新</button></div>
+        <div id="deviceSettingsList"></div>
+      </section>
+    </div>
+  </main>
   <main class="view" id="vNotes" hidden><section class="nlist" id="nlist"></section><section class="npane" id="npane"></section></main>
 </div>
+<aside id="answerPreview" class="chat" hidden aria-labelledby="answerPreviewLabel">
+  <header><span id="answerPreviewLabel" data-l="回答预览|Answer preview">回答预览</span><button type="button" class="preview-pin" aria-pressed="false" data-l="固定|Pin">固定</button><button type="button" class="preview-close" aria-label="关闭预览"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M2 2l8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button></header>
+  <strong></strong><small class="answer-timing" hidden></small><div class="ct md" tabindex="0"></div>
+  <div class="preview-images" hidden></div>
+  <form class="preview-reply" hidden><input required><button type="submit" data-l="发送|Send">发送</button></form>
+</aside>
+<aside id="notificationCenter" hidden>
+  <button type="button" class="sm" id="notificationBell" aria-controls="notificationPanel" aria-expanded="false">
+    <svg class="st-glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 16c1.5-1.5 2-3.1 2-6a5 5 0 0 1 10 0c0 2.9.5 4.5 2 6l.6 1H4.4zM10 20a2.4 2.4 0 0 0 4 0"/></svg><b class="notification-label" data-l="通知中心|Notifications">通知中心</b><em class="notification-running" hidden></em>
+  </button>
+  <section id="notificationPanel" aria-labelledby="notificationHeading" hidden>
+    <header><h2 id="notificationHeading" data-l="通知中心|Notification Center">通知中心</h2><span class="notification-running-count" hidden></span><span class="notification-unread-count" hidden></span><button type="button" data-clear hidden data-l="清除全部|Clear all">清除全部</button><button type="button" data-close><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button></header>
+    <div class="notification-list"></div>
+  </section>
+</aside>
 <div id="toast"></div>
-<script src="/ui/app-core.js"></script>
+<script src="/ui/app-core.js?v=timed-choice-1"></script>
+<script src="/ui/app-notifications.js?v=4"></script>
 <script src="/ui/app-user-profile.js"></script>
-<script src="/ui/app-images.js"></script>
-<script src="/ui/app-rail.js"></script>
-<script src="/ui/app-tree.js"></script>
-<script src="/ui/app-access.js"></script>
+<script src="/ui/app-images.js?v=beside-preview-1"></script>
+<script src="/ui/app-rail.js?v=conversation-page-1"></script>
+<script src="/ui/app-tree.js?v=page-translate-20261127"></script>
+<script src="/ui/app-access.js?v=device-pairing-2"></script>
 <script src="/ui/app-treeops.js"></script>
-<script src="/ui/app-select-menu.js?v=composer-20261113"></script>
-<script src="/ui/app-chats.js?v=dispatch-effort-20261122"></script>
-<script src="/ui/app-live.js?v=action-trail-20261123"></script>
-<script src="/ui/app-compose.js?v=composer-exit-3"></script>
+<script src="/ui/app-select-menu.js?v=composer-effective-2"></script>
+<script src="/ui/app-chats.js?v=input-latency-1"></script>
+<script src="/ui/app-live-transport.js"></script>
+<script src="/ui/app-live.js?v=completed-chat-1"></script>
+<script src="/ui/app-compose.js?v=input-latency-1"></script>
 <script src="/ui/app-plan-draft.js"></script>
-<script src="/ui/app-more.js?v=effort-rail-20261123"></script>
+<script src="/ui/app-more.js?v=composer-effective-2"></script>
 <script src="/ui/app-looks.js"></script>
 <script src="/ui/app-graph.js"></script>
 <script src="/ui/app-world.js?v=page-focus-4"></script>
 <script src="/ui/app-world3d.js?v=page-focus-4"></script>
 <script src="/ui/app-activity.js"></script>
-<script src="/ui/app-panel.js"></script>
-<script src="/ui/app-chat-find.js"></script>
-<script src="/ui/app-project.js?v=new-page-right-1"></script>
-<script src="/ui/app-dispatch.js?v=composer-20261113"></script>
-<script src="/ui/app-history-preview.js?v=task-float-20261123"></script>
-<script src="/ui/app-stage.js?v=model-settings-entry-2"></script>
+<script src="/ui/app-panel.js?v=history-sidebar-1"></script>
+<script src="/ui/app-chat-find.js?v=page-translate-20261127"></script>
+<script src="/ui/app-project.js?v=conversation-page-1"></script>
+<script src="/ui/app-dispatch.js?v=qa-manager-parity-20261127"></script>
+<script src="/ui/app-history-preview.js?v=reply-typing-1"></script>
+<script src="/ui/app-conversation-sidebar.js?v=grouped-history-1"></script>
+<script src="/ui/app-stage.js?v=relaxed-resize-1203"></script>
 <script src="/ui/app-stage-native.js?v=page-gestures-20261117"></script>
-<script src="/ui/app-stage-files.js?v=page-focus-4"></script>
-<script src="/ui/app-stage-pin.js"></script>
+<script src="/ui/app-stage-files.js?v=pdf-window-20261126"></script>
+<script src="/ui/app-stage-pin.js?v=window-pin-icon-1203"></script>
 <script src="/ui/app-stage-tidy.js"></script>
-<script src="/ui/app-stage-dock.js"></script>
-<script src="/ui/app-stage-pm.js?v=manager-instant-20261117-2"></script>
+<script src="/ui/app-stage-dock.js?v=wide-dock-1"></script>
+<script src="/ui/app-stage-pm.js?v=manager-toolbar-20261203b"></script>
 <script src="/ui/app-stage-resources.js"></script>
 <script src="/ui/app-recycle.js"></script>
-<script src="/ui/app-pages.js?v=flag-reading-1"></script>
-<script src="/ui/app-manager.js?v=manager-lazy-20261117-2"></script>
-<script src="/ui/app-pmdoc.js?v=completed-beside-1"></script>
+<script src="/ui/app-pages.js?v=grouped-history-1"></script>
+<script src="/ui/app-manager.js?v=manager-world-tree-1203"></script>
+<script src="/ui/app-pmdoc.js?v=manager-input-idle-1"></script>
 <script src="/ui/app-dream.js"></script>
 <script src="/ui/app-polish.js"></script>
 <script src="/ui/app-compnote.js"></script>
-<script src="/ui/app-pad.js"></script>
-<script src="/ui/app-memo.js?v=page-focus-4"></script>
+<script src="/ui/app-pad.js?v=paste-block-20261127"></script>
+<script src="/ui/app-memo.js?v=paste-block-20261127"></script>
 <script src="/ui/app-consolidate.js"></script>
 <script src="/ui/app-nettest.js"></script>
 <script src="/ui/app-knowledge.js"></script>
-<script src="/ui/app-events.js?v=composer-exit-3"></script>
-<script src="/ui/app-editor.js?v=browse-tabs-20261122"></script>
-<script src="/ui/app-reader.js?v=reader-builtin-20261122"></script>
-<script src="/ui/app-browser.js?v=browse-tabs-20261122"></script>
-<script src="/ui/app-reading.js?v=pdf-selection-side-1"></script>
+<script src="/ui/app-events.js?v=composer-effective-2"></script>
+<script src="/ui/app-editor.js?v=open-system-20261127"></script>
+<script src="/ui/app-reader.js?v=web-pages-1"></script>
+<script src="/ui/app-browser.js?v=web-pages-1"></script>
+<script src="/ui/app-reading.js?v=window-pin-icon-1203"></script>
 <script src="/ui/app-reading-layout.js?v=pdf-parallel-20261122"></script>
 <script src="/ui/app-reading-slides.js?v=pdf-artwork-20261119"></script>
 <script src="/ui/app-reading-pdf-parallel.js?v=pdf-reading-groups-1"></script>
 <script src="/ui/app-reading-pdf-content.js?v=pdf-section-layout-1"></script>
 <script src="/ui/app-reading-pdf-insert.js?v=pdf-reading-groups-1"></script>
-<script src="/ui/app-reading-pdf.js?v=pdf-reading-groups-1"></script>
-<script src="/ui/app-reading-native.js?v=flag-first-key"></script>
-<script src="/ui/app-hand.js"></script>
-<script src="/ui/app-model-rail.js?v=gemini-cli-20261124"></script>
-<script src="/ui/app-pet.js?v=completed-beside-1"></script>
+<script src="/ui/app-reading-pdf.js?v=open-system-20261127"></script>
+<script src="/ui/app-reading-native.js?v=web-pages-1"></script>
+<script src="/ui/app-hand.js?v=conversation-page-1"></script>
+<script src="/ui/app-model-rail.js?v=composer-effective-2"></script>
+<script src="/ui/app-pet.js?v=completed-chat-1"></script>
 <script src="/ui/app-agent-profile.js"></script>
 
-<script src="/ui/app-memo-tabs.js"></script>
-<script src="/ui/app-manager-panel.js?v=manager-entry-20261117"></script>
+<script src="/ui/app-memo-tabs.js?v=memo-mentions-20261125"></script>
+<script src="/ui/app-manager-panel.js?v=multi-managers-20261126"></script>
 <script src="/ui/app-tooltips.js?v=20261116"></script>
 <script src="/ui/app-action-menus.js?v=20261116"></script>
-<dialog id="modelSettings" aria-labelledby="modelSettingsTitle">
-  <header>
-    <div class="m-head-title">
-      <h2 id="modelSettingsTitle">模型与 API</h2>
-      <p>管理模型通道、API Key 与官方 CLI Harness 接入</p>
-    </div>
-    <form method="dialog"><button>关闭</button></form>
-  </header>
-  <div class="m-settings-body" id="modelsBox"></div>
-</dialog>
-<script src="/ui/model-settings.js?v=4"></script>
+<script src="/ui/model-settings.js?v=device-pairing-2"></script>
 </body>
 </html>
