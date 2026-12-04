@@ -873,6 +873,22 @@ if (workspaceSettings) {
   workspaceSettings.onclick = () => window.openPgaSettings();
 }
 
+function updateWorkspaceGrant(mesh, device, allowed) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket("ws://127.0.0.1:" + mesh.workspace_settings_port);
+    const fail = () => reject(new Error(L("请在接收设备的本机 PGA 设置中操作，并确认两端已更新。", "Open PGA settings on the receiving computer and check that both devices are updated.")));
+    const timer = setTimeout(() => { fail(); socket.close(); }, 10000);
+    socket.onopen = () => socket.send(JSON.stringify({receiver: mesh.iroh_endpoint_id, peer: device.endpoint_id, allowed}));
+    socket.onmessage = event => {
+      try { JSON.parse(event.data).allowed === allowed ? resolve() : fail(); }
+      catch { fail(); }
+      finally { socket.close(); }
+    };
+    socket.onerror = fail;
+    socket.onclose = () => { clearTimeout(timer); fail(); };
+  });
+}
+
 async function renderDeviceSettings() {
   const box = $("#deviceSettingsList"), status = $("#deviceSettingsStatus");
   const links = document.createElement("div"), paired = document.createElement("div");
@@ -892,7 +908,35 @@ async function renderDeviceSettings() {
       const button = document.createElement("button");
       button.type = "button"; button.className = "sm"; button.textContent = device.name;
       button.onclick = () => pgRouteDevice(device.id);
-      paired.append(button);
+      const row = document.createElement("div");
+      row.append(button);
+      row.className = "workspace-grant-row";
+      paired.append(row);
+      if (!mesh.workspace_settings_port || !device.endpoint_id) continue;
+      const grant = document.createElement("button");
+      grant.type = "button"; grant.className = "sm";
+      const label = () => {
+        grant.textContent = device.allow_workspace
+          ? L("撤销在本机执行命令的授权", "Revoke access to run commands here")
+          : L("授权在本机执行命令", "Allow running commands here");
+        grant.setAttribute("aria-label", device.name + " · " + grant.textContent);
+      };
+      label();
+      row.append(grant);
+      grant.onclick = async () => {
+        const allowed = !device.allow_workspace;
+        if (allowed && !confirm(L(
+          `允许「${device.name}」以 PGA 服务账号在「${mesh.node}」上执行命令和读写文件？`,
+          `Allow ${device.name} to run commands and access files on ${mesh.node} as the PGA service user?`))) return;
+        grant.disabled = true;
+        try {
+          await updateWorkspaceGrant(mesh, device, allowed);
+          device.allow_workspace = allowed;
+          label();
+          status.textContent = device.name + (allowed ? L(" 已获准在本机执行命令", " can now run commands here") : L(" 的执行授权已撤销", " can no longer run commands here"));
+        } catch (err) { status.textContent = err.message; }
+        finally { grant.disabled = false; }
+      };
     }
     if (!box.querySelector("button")) paired.textContent = L("暂无可打开的设备工作区", "No device workspaces available");
   } catch {

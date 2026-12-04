@@ -713,6 +713,7 @@
 .device-settings-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--muted); }
 #deviceSettingsList { margin-top:16px; }
 #deviceSettingsList > div { display:grid; gap:6px; margin-block:6px; }
+#deviceSettingsList .workspace-grant-row { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:6px; }
 #deviceSettingsList button { width:100%; padding:8px 12px; height:auto; text-align:left; }
 
 #vSettings button {

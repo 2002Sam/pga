@@ -352,7 +352,10 @@ def status(request: Request):
         return {"enabled": False}
     return {"enabled": True, "transport": "iroh" if hub.cfg.iroh_enabled else "https",
             "iroh_endpoint_id": hub.iroh.endpoint_id if hub.iroh and hub.iroh.ready else None,
-            "devices": [{"id": "device-" + p.endpoint_id[:32], "name": p.node_name}
+            "workspace_settings_port": (hub.iroh.settings_server.sockets[0].getsockname()[1]
+                                        if hub.iroh and hub.iroh.ready and hub.iroh.settings_server else None),
+            "devices": [{"id": "device-" + p.endpoint_id[:32], "name": p.node_name,
+                         "endpoint_id": p.endpoint_id, "allow_workspace": p.allow_workspace}
                         for p in hub.iroh.sync_contacts().values()] if hub.iroh and hub.iroh.ready else [],
             "pairing_version": 1, "node": hub.cfg.node_name, "id": hub.cfg.node_id,
             "public_url": hub.cfg.public_url, "revision": hub.revision,

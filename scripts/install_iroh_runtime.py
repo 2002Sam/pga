@@ -33,9 +33,15 @@ WORKSPACE_BASE_RELEASE = {
     "iroh_runtime.py": "79a348d02c72e69d8705587d2f4e2cab6cfaef112df487222904ca15f1cb6f31",
     "app-pages.js": "6effed8153cc2e7f3392d939ec573ab941d468b71ee66f7b8a0e9c47a3cdfe9d",
 }
+DEVICE_SETTINGS_RELEASE = {
+    "model-settings.css": "5a86c546b07a57294f2fb2b234026a102ee85bb2463b98e232b1171f4928485f",
+    "model-settings.js": "a32ab7cd6783b9dd15c84bd6998fda9927808a1510d641e36b5e75b2e4cdaa9d",
+    "hub.py": "ce83c91f891fc97f73b613d72f3b3ee46b86bb112b0b2283cb39f3823a5384ac",
+    "iroh_runtime.py": "24d2eb7c1e59cf725ce3103fd742855bd579f4496cfbe8903660c40bdb416789",
+}
 AGENT_MODULES = ("links.py", "routing.py", "adapters.py")
 EARLIER_WSL_WIZARD = "4a40122c6df2bf678068ef00eac1b5d5305e71bb69c58e099ffa207cd212e54f"
-MODULES = ("workspace.py", "iroh_activation.py", "iroh_pair.py", "iroh_transport.py", "iroh_runtime.py", "sync.py", "files.py", "config.py", "hub.py")
+MODULES = ("workspace_settings.py", "workspace.py", "iroh_activation.py", "iroh_pair.py", "iroh_transport.py", "iroh_runtime.py", "sync.py", "files.py", "config.py", "hub.py")
 
 
 def publish(target, data, mode):
@@ -65,9 +71,9 @@ def install(source: Path, target: Path):
         fcntl.flock(lock, fcntl.LOCK_EX)
         previous = {**LEGACY, **(json.loads(manifest.read_bytes()) if manifest.exists() else {})}
         changed, hashes = [], {}
-        for name in (*MODULES, *AGENT_MODULES, "network.py", "iroh_wheels.py", "app-pages.js", "pages.py"):
+        for name in (*MODULES, *AGENT_MODULES, "network.py", "iroh_wheels.py", "app-pages.js", "model-settings.js", "model-settings.css", "pages.py"):
             location = Path("scripts" if name in {"network.py", "iroh_wheels.py"} else "src/pga/mesh") / name
-            if name == "app-pages.js":
+            if name in ("app-pages.js", "model-settings.js", "model-settings.css"):
                 location = Path("src/pga/web") / name
             elif name in AGENT_MODULES:
                 location = Path("src/pga/agents") / name
@@ -85,7 +91,7 @@ def install(source: Path, target: Path):
                 old = hashlib.sha256(dest.read_bytes()).hexdigest()
                 if old == digest:
                     continue
-                compatible = old in (previous.get(name), DEVICE_PAGE_RELEASE.get(name), WORKSPACE_BASE_RELEASE.get(name)) or (name == "network.py" and old == EARLIER_WSL_WIZARD)
+                compatible = old in (previous.get(name), DEVICE_PAGE_RELEASE.get(name), WORKSPACE_BASE_RELEASE.get(name), DEVICE_SETTINGS_RELEASE.get(name)) or (name == "network.py" and old == EARLIER_WSL_WIZARD)
                 if not compatible:
                     if name == "network.py":
                         hashes.pop(name)

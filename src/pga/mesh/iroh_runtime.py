@@ -107,6 +107,7 @@ class IrohRuntime:
         self.bind_addr = bind_addr or bind_address()
         self.control = control
         self.server = None
+        self.settings_server = None
         self.transport = None
         self.state_lock = threading.RLock()
         self.stamp = None
@@ -239,6 +240,8 @@ class IrohRuntime:
             await self.transport.start()
             if self.endpoint_id != state.endpoint_id:
                 raise ValueError("iroh private key does not match the stored endpoint ID")
+            from .workspace_settings import start_workspace_settings
+            self.settings_server = await start_workspace_settings(self)
             if self.control:
                 path = control_path(self.path)
                 if path.exists():
@@ -254,6 +257,10 @@ class IrohRuntime:
                 os.chmod(path, 0o600)
             self.ready = True
         except BaseException:
+            if self.settings_server:
+                self.settings_server.close()
+                await self.settings_server.wait_closed()
+                self.settings_server = None
             await self.transport.close()
             raise
 
@@ -302,6 +309,10 @@ class IrohRuntime:
 
     async def close(self):
         self.ready = False
+        if self.settings_server:
+            self.settings_server.close()
+            await self.settings_server.wait_closed()
+            self.settings_server = None
         if self.server:
             self.server.close()
             await self.server.wait_closed()
