@@ -89,10 +89,17 @@
       <button type="button" data-section="models" data-l="模型与 API|Models &amp; API">模型与 API</button>
       <button type="button" data-section="fonts" data-l="字体|Fonts">字体</button>
       <button type="button" data-section="devices" data-l="多设备协同|Devices">多设备协同</button>
+      <button type="button" data-section="updates" data-l="版本更新|Software update">版本更新</button>
       <button type="button" data-standalone-chat aria-controls="vChats" data-l="独立对话|Standalone chat">独立对话</button>
     </nav>
     <div class="settings-content">
       <section id="generalSettings" data-settings-pane="general"><h2 data-l="界面与外观|Appearance">界面与外观</h2><div id="settingsPreferences"></div></section>
+      <section data-settings-pane="updates" hidden>
+        <h2 data-l="版本更新|Software update">版本更新</h2>
+        <p id="versionStatus" role="status"></p>
+        <button type="button" class="primary" id="versionApply" data-l="更新到最新版本|Update to latest version">更新到最新版本</button>
+        <a href="https://github.com/2002Sam/pga/releases" target="_blank" rel="noopener" data-l="下载发布包|Download a release">下载发布包</a>
+      </section>
       <section id="modelSettings" data-settings-pane="models" hidden><h2 data-l="模型与 API|Models &amp; API">模型与 API</h2><div id="modelsBox"></div></section>
       <section data-settings-pane="fonts" hidden><h2 data-l="字体|Fonts">字体</h2><div id="fontPreferences"></div></section>
       <section data-settings-pane="devices" hidden><h2 data-l="多设备协同|Devices">多设备协同</h2>
@@ -195,6 +202,6 @@
 <script src="/ui/app-manager-panel.js?v=multi-managers-20261126"></script>
 <script src="/ui/app-tooltips.js?v=20261116"></script>
 <script src="/ui/app-action-menus.js?v=20261116"></script>
-<script src="/ui/model-settings.js?v=device-pairing-2"></script>
+<script src="/ui/model-settings.js?v=update-button-2"></script>
 </body>
 </html>

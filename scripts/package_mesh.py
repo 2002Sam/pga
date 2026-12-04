@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import subprocess
 import tempfile
 import tomllib
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
@@ -88,6 +89,9 @@ def build(root: Path, output: Path, db_image: Path | None = None, wheels=()):
         scratch = Path(tmp.name)
     try:
         with ZipFile(scratch, "w") as bundle:
+            if (root / ".git").exists():
+                revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"])
+                bundle.writestr(member("PGA-REVISION"), revision)
             for file in source_files(root):
                 name = file.relative_to(root).as_posix()
                 with file.open("rb") as src, bundle.open(member(name), "w") as dest:

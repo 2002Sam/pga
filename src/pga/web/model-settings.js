@@ -950,7 +950,7 @@ function renderSettingsPage(section) {
     page.dataset.bound = "1";
   }
   const target = section || S.settingsSection;
-  S.settingsSection = ["general", "models", "fonts", "devices"].includes(target) ? target : "general";
+  S.settingsSection = ["general", "models", "fonts", "devices", "updates"].includes(target) ? target : "general";
   const models = S.settingsSection === "models";
   for (const pane of page.querySelectorAll("[data-settings-pane]")) pane.hidden = pane.dataset.settingsPane !== S.settingsSection;
   if (S.settingsSection === "devices") void renderDeviceSettings();
@@ -962,4 +962,45 @@ function renderSettingsPage(section) {
     $("#modelsBox").textContent = L("正在读取配置…", "Loading settings…");
     M.loading = loadModels().finally(() => { M.loading = null; });
   }
+}
+
+if (document.getElementById("versionApply")) {
+  const status = document.getElementById("versionStatus"), apply = document.getElementById("versionApply");
+  let applying = false, generation = 0, applied = "";
+  async function refresh(install = false) {
+    if (applying) return;
+    const id = ++generation;
+    if (install) {
+      apply.disabled = applying = true;
+      status.textContent = L("正在检查并更新…", "Checking for and applying updates…");
+    }
+    try {
+      const state = install ? await api("/v1/updates/apply", {body:{}}) : await api("/v1/updates");
+      if (id !== generation) return;
+      if (state.updated) applied = state.current;
+      const version = (state.current || "").slice(0, 8);
+      if (!state.checkout) {
+        status.textContent = L("发布包安装，请下载对应系统的新版安装包。", "Download the release package for your system to update this installation.");
+      } else if (applied && applied === state.current && !state.available) {
+        status.textContent = L("源码已更新，请在任务结束后重启服务。涉及依赖或数据库变更时，请运行安装器。", "Source updated. Restart after active tasks finish. Run the installer for dependency or database changes.") + " · " + version;
+      } else {
+        status.textContent = state.available
+          ? L("本地 ", "Installed ") + version + L(" · 远程 ", " · Remote ") + state.remote.slice(0, 8)
+          : L("已是最新版本", "Up to date") + " · " + version;
+      }
+      if (state.available && store.get("pga:update-notified") !== state.remote) {
+        toast(L("PGA 有版本变化，请查看设置 → 版本更新", "PGA version changed. See Settings → Software update."));
+        store.set("pga:update-notified", state.remote);
+      }
+    } catch (err) {
+      if (id === generation) status.textContent = /not found|404/i.test(err.message)
+        ? L("当前服务尚未加载更新功能，请在任务结束后重启 PGA 后端。", "Restart the PGA backend after active tasks finish to enable updates.")
+        : err.message;
+    } finally {
+      if (install) apply.disabled = applying = false;
+    }
+  }
+  apply.onclick = () => refresh(true);
+  setTimeout(() => refresh(), 3500);
+  setInterval(() => { if (!document.hidden) refresh(); }, 300000);
 }

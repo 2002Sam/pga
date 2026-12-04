@@ -214,6 +214,8 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
     from pga.filepreview import router as preview_router
     app.include_router(preview_router)
     app.include_router(mesh_router)
+    from pga.updates import router as updates_router
+    app.include_router(updates_router)
 
     def get_rt() -> Iterator[Runtime]:
         session = factory()()
