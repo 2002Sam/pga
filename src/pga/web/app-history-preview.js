@@ -324,11 +324,13 @@ window.answerPreview = (() => {
     function place(anchor) {
       let source = anchor.ownerDocument.defaultView;
       const rect = anchor.getBoundingClientRect();
-      let leftEdge, right, middle = rect.top + rect.height / 2;
+      let leftEdge, right, sourceCard, rowHeight = rect.height, middle = rect.top + rect.height / 2;
       while (source !== window && source.frameElement) {
         const frame = source.frameElement, bounds = frame.getBoundingClientRect();
         const scale = bounds.height / (frame.offsetHeight || 1);
         middle = bounds.top + (frame.clientTop + middle) * scale;
+        rowHeight *= scale;
+        if (frame.ownerDocument === document) sourceCard = frame.closest('.stnode');
         if (right === undefined) {
           const host = (frame.closest('.stnode, #managerPanel') || frame).getBoundingClientRect();
           leftEdge = host.left;
@@ -345,18 +347,36 @@ window.answerPreview = (() => {
       pane.classList.toggle('beside', beside);
       if (beside) {
         const margin = 6, gap = 8;
-        const rightStart = Math.max(margin, right + gap);
-        const leftEnd = Math.min(innerWidth - margin, leftEdge - gap);
-        const rightSpace = innerWidth - margin - rightStart;
-        const leftSpace = leftEnd - margin;
+        let lo = margin, hi = innerWidth - margin;
+        const fixed = sourceCard && window.ST?.chatPinLayoutKey && document.querySelector('#stnodes > .st-screen-pinned:not([hidden])');
+        if (fixed && fixed !== sourceCard) {
+          const pin = fixed.getBoundingClientRect();
+          // Stay on the source window's side of the fixed conversation.
+          const before = pin.left - gap - lo, after = hi - pin.right - gap;
+          const onLeft = leftEdge + right < pin.left + pin.right;
+          const useLeft = Math.min(before, after) < 180 ? before > after : onLeft;
+          if (useLeft) hi = Math.max(lo, Math.min(hi, pin.left - gap));
+          else lo = Math.min(hi, Math.max(lo, pin.right + gap));
+        }
+        const rightStart = Math.max(lo, right + gap);
+        const leftEnd = Math.min(hi, leftEdge - gap);
+        const rightSpace = hi - rightStart;
+        const leftSpace = leftEnd - lo;
         const useLeft = rightSpace < 180 && leftSpace > rightSpace;
         const space = useLeft ? leftSpace : rightSpace;
         // When neither side fits, keep a floating card inside the viewport.
-        const width = Math.max(0, Math.min(440, space >= 180 ? space : innerWidth - 2 * margin));
-        const left = Math.max(margin, Math.min(useLeft ? leftEnd - width : rightStart, innerWidth - margin - width));
+        const width = Math.min(440, space >= 180 ? space : hi - lo);
+        const left = Math.max(lo, Math.min(useLeft ? leftEnd - width : rightStart, hi - width));
         pane.style.left = left + 'px';
         pane.style.width = width + 'px';
-        pane.style.top = Math.max(4, Math.min(middle - pane.offsetHeight / 2, innerHeight - pane.offsetHeight - 4)) + 'px';
+        const height = pane.offsetHeight;
+        let top = middle - height / 2;
+        if (fixed && fixed !== sourceCard && left < right && left + width > leftEdge) {
+          // If the outer edge has no room, keep the hovered question accessible.
+          const below = middle + rowHeight / 2 + gap;
+          top = below + height <= innerHeight - margin ? below : middle - rowHeight / 2 - gap - height;
+        }
+        pane.style.top = Math.max(4, Math.min(top, innerHeight - height - 4)) + 'px';
       } else {
         pane.style.left = pane.style.top = pane.style.width = '';
       }
@@ -525,6 +545,12 @@ window.answerPreview = (() => {
     return controller;
   }
   let layer = 100001, current = createPane(original);
+  let followFrame;
+  document.addEventListener('scroll', e => {
+    if (e.target.id !== 'starena' || !window.ST?.chatPinLayoutKey || followFrame ||
+        !document.querySelector('#answerPreview.beside:not([hidden])')) return;
+    followFrame = requestAnimationFrame(() => { followFrame = 0; current.resize(); });
+  }, {capture:true, passive:true});
   function openRow(row) { const content = contentAt(row); if (content) surface().display(row, content); }
   function close() { clearTimeout(hoverTimer); return surface().hide(); }
   window.addEventListener('resize', () => { current.resize(); windows.forEach(w => w.resize()); });

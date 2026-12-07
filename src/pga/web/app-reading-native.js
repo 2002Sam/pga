@@ -74,8 +74,9 @@ function readingNativeRect(entry) {
   const round=a=>Object.fromEntries(Object.entries(a).map(([k,v])=>[k,Math.round(v*2)/2]));
   const x=Math.ceil(clip.x*2)/2,y=Math.ceil(clip.y*2)/2;
   clip={x,y,width:Math.floor((clip.x+clip.width)*2)/2-x,height:Math.floor((clip.y+clip.height)*2)/2-y};
-  return{id:r.nativeId,url:r.info.source,reading:true,stageWheel:S.view==='stage',
-    stagePointer:S.view==='stage'&&!!window.readingNativeStageTarget(r.nativeId),
+  const stagePointer=S.view==='stage'&&!!window.readingNativeStageTarget(r.nativeId);
+  return{id:r.nativeId,url:r.info.source,reading:true,stageWheel:S.view==='stage',stagePointer,
+    stageHorizontalWheel:fpStageHorizontalWheel(),
     markDigits:Object.keys(window.ST?.positionMarks || {}).filter(d => /^[1-9]$/.test(d)).join(''),
     theme:r.theme,viewportWidth:innerWidth,rect:round(rect),clip};
 }

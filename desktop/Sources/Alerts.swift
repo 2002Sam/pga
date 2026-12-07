@@ -2,13 +2,8 @@ import AppKit
 import CryptoKit
 import UserNotifications
 
-/// Reminders: when an agent has finished answering (or failed, or waits for your approval), the companion shows a completion (Toasts) and
-/// the Dock icon (and the menu-bar icon) shows a red badge with how many conversations have news you have not looked at.
-/// A click on the card opens that conversation; a click on the Dock icon while it has a badge opens that category's
-/// manager in a small window of its own (an approval opens the conversation that asks). Looking at a conversation clears it: its window, its
-/// category's manager, or its page in front of you on 完整版's stage.
-/// The server is asked every few seconds what its agents are doing (GET /v1/agents/live); nothing on the server changes.
-/// What has not been looked at yet is kept in alerts.json, so the badge outlives a restart.
+/// Completion events go to the companion and Dock badge. Pending tool operations use a
+/// separate actionable panel so they can be answered from any page or app.
 final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Alerts()
 
@@ -21,6 +16,8 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
         var at: Double
     }
     private(set) var unread: [Unread] = []           // one per conversation, the newest last
+    private let approvals = ApprovalBanner()
+    private let completions = CompletionOutbox()
     private let tracker = AlertTracker(since: Date().timeIntervalSince1970)
     private var timer: Timer?
     private var polling = false
@@ -29,7 +26,11 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     var enabled: Bool { AppDelegate.shared.config.alerts ?? true }
 
     func start() {
-        unread = Store.read("alerts.json", as: [Unread].self) ?? []
+        unread = (Store.read("alerts.json", as: [Unread].self) ?? []).filter { $0.kind != "approval" }
+        approvals.openConversation = { [weak self] run in
+            let item = Unread(key: run.key, title: run.taskTitle, text: "", kind: "approval", at: run.started)
+            self?.openConversation(item)
+        }
         baseIcon = AppDelegate.shared.status.button?.image
         UNUserNotificationCenter.current().delegate = self          // for notifications an older version left in Notification Center
         badge()
@@ -40,37 +41,102 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     // ------------------------------------------------ what the agents are doing
     private func poll() {
         let cfg = AppDelegate.shared.config
+        completions.deliver(to: AppDelegate.shared.fullApp?.web, config: cfg)
+        let owner = cfg.server + "|" + cfg.uid
+        if owner != approvalOwner {
+            approvalOwner = owner
+            approvals.sync([], owner: owner) { _, _, _ in }
+        }
         guard !polling, !cfg.uid.isEmpty, let url = URL(string: cfg.server + "/v1/agents/live") else { return }
         polling = true
         var req = URLRequest(url: url); req.timeoutInterval = 4
-        URLSession.shared.dataTask(with: req) { data, _, _ in
+        URLSession.shared.dataTask(with: req) { data, response, _ in
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) }
             DispatchQueue.main.async {
                 self.polling = false
-                guard json != nil else { return }                       // the server is down: nothing is known, nothing is lost
-                let events = self.tracker.feed(LiveRun.parse(json, uid: cfg.uid))
+                let now = AppDelegate.shared.config
+                guard now.uid == cfg.uid, now.server == cfg.server, (response as? HTTPURLResponse)?.statusCode == 200,
+                      let rows = json as? [[String: Any]] else { return }
+                let runs = LiveRun.parse(rows, uid: cfg.uid)
+                self.showApprovals(runs, config: cfg, owner: owner)
+                let events = self.tracker.feed(runs)
                 if self.enabled { events.forEach(self.handle) }
                 self.clearSeen()
             }
         }.resume()
     }
 
+    private var approvalOwner = ""
+    private var approvalRevision = 0
+    private func showApprovals(_ runs: [LiveRun], config: Config, owner: String) {
+        approvalRevision += 1
+        let revision = approvalRevision
+        let pending = runs.filter { $0.running && $0.approval != nil }
+        func native(_ requests: [LiveRun]) {
+            approvals.sync(requests, owner: owner) { id, decision, done in
+                self.answer(config, id: id, decision: decision, done: done)
+            }
+        }
+        guard let full = AppDelegate.shared.fullApp, full.window.isKeyWindow else {
+            native(pending)
+            return
+        }
+        let rows: [[String: Any]] = pending.compactMap { run in
+            guard let approval = run.approval else { return nil }
+            return ["running": true, "tags": ["task_title": run.taskTitle], "approval": ["id": approval.id, "conversation": config.uid + ":" + run.key]]
+        }
+        full.web.callAsyncJavaScript("""
+            if (typeof noticeHost !== 'function' || typeof renderApprovalNotices !== 'function' || window.S?.uid !== uid) return false;
+            renderApprovalNotices(rows, uid);
+            return true;
+            """, arguments: ["rows": rows, "uid": config.uid], in: nil, in: .page) { result in
+            let active = AppDelegate.shared.config
+            guard revision == self.approvalRevision, active.uid == config.uid, active.server == config.server else { return }
+            if full.window.isKeyWindow, case .success(let value) = result, value as? Bool == true { native([]) }
+            else { native(pending) }
+        }
+    }
+
+    private func answer(_ cfg: Config, id: String, decision: String, done: @escaping (String?) -> Void) {
+        let now = AppDelegate.shared.config
+        guard cfg.uid == now.uid, cfg.server == now.server, let base = URL(string: cfg.server) else { return done("账户已切换") }
+        let url = base.appendingPathComponent("v1/users").appendingPathComponent(cfg.uid).appendingPathComponent("approvals").appendingPathComponent(id)
+        var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONEncoder().encode(["decision": decision])
+        URLSession.shared.dataTask(with: req) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let message = data.flatMap { try? JSONDecoder().decode([String:String].self, from: $0)["detail"] }
+            DispatchQueue.main.async {
+                done((200..<300).contains(code) || code == 404 ? nil : message ?? err?.localizedDescription ?? "提交失败，请重试")
+            }
+        }.resume()
+    }
+
     private func handle(_ e: AlertEvent) {
+        let cfg = AppDelegate.shared.config
         categories { names, of in
             let project = self.project(of: e.key, names: names, of: of)
             self.inFront(e.key, project: project) { seen in
                 self.title(of: e.key, project: project) { title, last in
                     // what it did: the opening of its answer, where the conclusion is — the saved answer, if it is this run's
                     // (the live list keeps only the end of what an agent said, and the answer may not be saved yet)
-                    var text = e.kind == .approval ? (e.run.approval?.details ?? "") : (e.kind == .failed ? (e.run.error ?? "") : "")
+                    var text = e.kind == .failed ? (e.run.error ?? "") : ""
                     let tail = e.run.answerTail, end = String(tail.filter { !$0.isWhitespace }.suffix(40))
                     if text.isEmpty, !last.isEmpty, end.isEmpty || last.filter({ !$0.isWhitespace }).hasSuffix(end) { text = Alerts.brief(last) }
                     if text.isEmpty { text = Alerts.brief(tail) }
                     if text.isEmpty { text = Alerts.brief(last) }
                     text = String(text.prefix(260))
+                    let active = AppDelegate.shared.config
+                    guard active.uid == cfg.uid, active.server == cfg.server else { return }
+                    if e.kind == .done {
+                        self.completions.enqueue(CompletionDelivery(runId: e.run.id, key: e.key, project: project,
+                            title: e.run.taskTitle.isEmpty ? title : e.run.taskTitle, text: text,
+                            startedAt: e.run.started * 1000, at: (e.run.finished ?? Date().timeIntervalSince1970) * 1000, read: seen), config: cfg)
+                    }
                     let u = Unread(key: e.key, project: project, title: title, text: text, kind: e.kind.rawValue, at: Date().timeIntervalSince1970)
                     if !seen { self.unread.removeAll { $0.key == e.key }; self.unread.append(u); self.save() }
-                    self.post(u, agent:e.run.agent, read:seen, eventID:e.run.id + ":" + (e.approvalId ?? e.kind.rawValue))
+                    self.post(u, agent:e.run.agent, read:seen, eventID:e.run.id + ":" + e.kind.rawValue)
                 }
             }
         }
@@ -177,7 +243,7 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
         if let m = AppDelegate.shared.managers.values.first(where: { $0.panel === w }) { markRead(project: m.project) }
         if let full = AppDelegate.shared.fullApp, full.window === w {
             let managers = Dictionary(Set(unread.compactMap(\.project)).map { (Alerts.managerKey($0), $0) }) { a, _ in a }
-            stageSeen(full, unread.map(\.key) + managers.keys) { seen in
+            stageSeen(full, unread.map(\.key) + managers.keys, selected: true) { seen in
                 for k in seen { if let p = managers[k] { self.markRead(project: p) } else { self.markRead(key: k) } }
             }
         }
@@ -193,9 +259,10 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
         done(false)
     }
     /// Which of these conversations is the page in front of you on 完整版's stage (the stage's own stSeen: focused and wholly in view).
-    private func stageSeen(_ full: FullWindow, _ keys: [String], _ done: @escaping ([String]) -> Void) {
+    private func stageSeen(_ full: FullWindow, _ keys: [String], selected: Bool = false, _ done: @escaping ([String]) -> Void) {
         guard let data = try? JSONSerialization.data(withJSONObject: keys), let ks = String(data: data, encoding: .utf8) else { return done([]) }
-        let js = "(() => { try { const ks = \(ks); return ST.nodes.filter((n) => n.type === 'win' && n.key && ks.includes(n.key) && stSeen(n)).map((n) => n.key); } catch (e) { return []; } })()"
+        let visible = selected ? "S.view === 'stage' && !document.hidden && ST.focus === n.id && !n.mini && !n.small && n.el && !n.el.hidden" : "stSeen(n)"
+        let js = "(() => { try { const ks = \(ks); return ST.nodes.filter((n) => n.type === 'win' && n.key && ks.includes(n.key) && (\(visible))).map((n) => n.key); } catch (e) { return []; } })()"
         full.web.evaluateJavaScript(js) { r, _ in done(r as? [String] ?? []) }
     }
 

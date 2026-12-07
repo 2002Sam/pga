@@ -210,7 +210,7 @@ function queueFollowup(insertNow = false) {
   const xs = followups(key);
   const item = {id: Date.now().toString(36)+Math.random().toString(36).slice(2), text,
     agent: $('#chatAgent')?.value || S.chatAgent || 'auto', model: S.chatModel?.[key],
-    effort: S.chatEffort?.[key], at: [...(S.att || [])],
+    effort: chatShownChoice(key).effort, at: [...(S.att || [])],
     refs: [...(S.chatRefs || [])], web: !!S.web, splitTarget:S.splitTargets?.[key] || 'both',
     paused: !!(S.live?.key && S.live.key !== key),
     capture: typeof knowledgeEnabled === 'function' && knowledgeEnabled()};
@@ -1259,6 +1259,7 @@ function replyMeta(t) {
 }
 /* above the composer: where the agent works and how full its context is */
 function envBar(key, turns) {
+  if (!S.acc[key || "*new"]) loadAcc(key).catch(() => {});
   const a = S.acc[key || "*new"] || {}, last = [...(turns || [])].reverse().find((x) => x.role !== "user" && x.how);
   // Aggregate input across tool calls is not the size of a single context.
   const u = last?.how?.usage, win = last?.how?.window, used = u?.context;
@@ -1759,7 +1760,7 @@ async function sendQaTask(key) {
   const files = takeAtts();
   const agent = S.chatAgent && S.chatAgent !== "auto" ? S.chatAgent : "";
   const model = agent ? (S.chatModel?.[key] ?? S.agentOpts?.[agent]?.default_model ?? "") : "";
-  const effort = S.chatEffort?.[key] ?? "";
+  const effort = chatShownChoice(key).effort;
   const pending = { id: "qa-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text };
   S.qaPending ||= {};
   S.qaPending[key] = [...(S.qaPending[key] || []), pending];
@@ -1825,7 +1826,7 @@ async function sendChatTurn(text, capture, choice = null) {
   const hist = [...ctx, ...prev].slice(-12).map((t) => ({ role: t.role === "user" ? "user" : "assistant", text: t.text }));
   const agent = choice?.agent || $("#chatAgent")?.value || S.chatAgent || "auto";
   const model = choice ? choice.model : S.chatModel?.[key];
-  const effort = choice ? choice.effort : (agent === S.chatAgent ? S.chatEffort?.[key] : "");
+  const effort = choice ? choice.effort : chatShownChoice(key).effort;
   let knowledge = null;
   if (capture) {
     S.knowledgePreparing = true;

@@ -14,7 +14,7 @@ function setup(count=30) {
     Date:{now:()=>1000000},performance:{now:()=>1000000},document:{hidden:false},
     $:s=>s==='#starena'?arena:s==='#vStage'?{dataset:{ready:'1'}}:null,
     localStorage:{getItem:k=>cache.get(k),setItem:(k,v)=>cache.set(k,v)},
-    stWins:()=>ST.nodes,stBusy:n=>!!n.busy,stAnchor:()=>({id:ST.focus,dx:40}),
+    stWins:()=>ST.nodes,stBusy:n=>!!n.busy,stChatHasMark:n=>!!n.mark,stAnchor:()=>({id:ST.focus,dx:40}),
     stRender:()=>calls.render++,stSave:()=>calls.save++,stContexts(){},stFrame:{pending:new Map()},
     toast:()=>calls.toast++,L:zh=>zh,setTimeout:(fn,ms)=>timers.push({fn,ms}),setInterval:(fn,ms)=>timers.push({fn,ms}),clearTimeout(){}});
   vm.runInContext(stage.slice(stage.indexOf('function stRememberPage('),stage.indexOf('/* every category')),c);
@@ -35,9 +35,9 @@ test('current, pinned, running, unread, draft, attachment and queued pages survi
   nodes[0].screenPin=true;nodes[1].busy=true;nodes[2].done=1;nodes[3].prog.draft='unsent';
   for(const [i,state] of [[4,{att:[{}]}],[5,{followups:{'chat:5':[{}]}}],[6,{remoteRun:'run'}]])
     nodes[i].el={querySelector:()=>({contentWindow:{S:state},contentDocument:{querySelector:()=>null}})};
-  ST.liveByKey.set('chat:7',{finished:false});ST.pos.set('8',{x:100,w:500});
+  ST.liveByKey.set('chat:7',{finished:false});ST.pos.set('8',{x:100,w:500});nodes[9].mark=true;
   assert.equal(c.stAutoCloseIdlePages(),10);
-  for(const id of ['0','1','2','3','4','5','6','7','8','29'])assert(ST.nodes.some(n=>n.id===id),id);
+  for(const id of ['0','1','2','3','4','5','6','7','8','9','29'])assert(ST.nodes.some(n=>n.id===id),id);
 });
 test('an idle parent may close while the protected child retains fork provenance',()=>{
   const {c,ST,nodes}=setup();nodes[29].par='0';nodes[0].kids=['29'];

@@ -323,6 +323,35 @@ def test_english_pages_translate_once_and_keep_it(rt, user, provider):
     assert translate_many(rt, ["缓存太短"], "en") == ["EN:缓存太短"] and len(calls) == 1            # kept, not asked again
 
 
+def test_zh_translation_is_one_way_english_to_chinese(rt, user, provider):
+    """Chinese translation leaves Chinese untouched (even with English terms/code) and translates English only."""
+    from pga.i18n import needs, translate_many
+
+    assert not needs("你是什么模型？", "zh")
+    assert not needs("我是 Google 打造的 Gemini 4 Neon 大语言模型。有什么我可以帮你的？", "zh")
+    assert not needs("用 PostgreSQL 做 source of truth", "zh")
+    assert not needs("这里是代码：\n```python\ndef hello_world():\n    return 'hello'\n```", "zh")
+    assert not needs("https://example.com/english/path", "zh")
+    assert needs("Invalid model selection error", "zh")
+    assert needs('Removed the "译" button from each message and added a page-level translation toggle.', "zh")
+
+    calls = []
+
+    def handler(system, messages):
+        if system.startswith("Translate each numbered piece into Simplified Chinese"):
+            calls.append(messages[-1]["content"])
+            import re as _re
+            return "\n".join(f"⟦{i}⟧ ZH:{t.strip()}" for i, t in _re.findall(r"⟦(\d+)⟧ ([^⟦]*)", messages[-1]["content"]))
+        return default_fake_reply("m", system, messages)
+
+    provider.handler = handler
+    zh_reply = "我是 Google 打造的 Gemini 4 Neon 大语言模型。"
+    en_reply = "Invalid model selection error"
+    out = translate_many(rt, [zh_reply, en_reply], "zh")
+    assert out == [zh_reply, f"ZH:{en_reply}"] and len(calls) == 1
+    assert translate_many(rt, [en_reply], "zh") == [f"ZH:{en_reply}"] and len(calls) == 1
+
+
 def test_everyday_chats_are_listed_apart_from_the_trees(session_factory, policy, provider, backend, user, session):
     """One-off chats (no tree): grouped by their conversation key; tree and exchange chats stay out."""
     from pga.db.models import AgentRun

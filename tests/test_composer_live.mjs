@@ -25,6 +25,8 @@ function harness() {
     clearInterval: id => timers.delete(id), setTimeout, clearTimeout, requestAnimationFrame: fn => fn(),
     api: (url, options) => { calls.push({ url, options }); return Promise.resolve([]); },
   });
+  const core = readFileSync(new URL('../src/pga/web/app-core.js', import.meta.url), 'utf8');
+  vm.runInContext(core.slice(core.indexOf('function chatChoiceKey('),core.indexOf('window.S = S;')),c);
   for (const file of ['app-live.js', 'app-compose.js', 'app-dispatch.js', 'app-events.js']) {
     vm.runInContext(readFileSync(new URL(`../src/pga/web/${file}`, import.meta.url), 'utf8'), c, { filename: file });
   }
@@ -40,6 +42,22 @@ function harness() {
   }
   return { c, box, calls, notices, timers, key };
 }
+
+test('Ctrl+S opens conversation search once and leaves pinning and file saving available', () => {
+  const h = harness();
+  let opened = 0;
+  h.c.searchBox = () => { opened++; };
+  assert.ok(h.key('s', {ctrlKey:true}).stopped);
+  assert.ok(h.key('s', {ctrlKey:true, repeat:true}).stopped);
+  assert.equal(h.key('k', {ctrlKey:true}).prevented, undefined);
+  assert.equal(h.key('k', {metaKey:true}).prevented, undefined);
+  assert.ok(h.key('s', {metaKey:true}).stopped);
+  assert.equal(h.key('s', {ctrlKey:true, isComposing:true}).prevented, undefined);
+  h.c.document.activeElement = {closest: selector => selector === '#pgaFilePanel'};
+  assert.equal(h.key('s', {ctrlKey:true}).prevented, undefined);
+  assert.equal(h.key('s', {metaKey:true}).prevented, undefined);
+  assert.equal(opened, 2);
+});
 
 test('Enter during a run queues draft and attachments without disturbing its live display', async () => {
   const h = harness();
@@ -115,7 +133,7 @@ test('late polls cannot replace another run or rewind newer progress', async () 
   pending[0]([{ ...row('old progress'), id: 'old', tags: { conversation: 'u:old' } }]);
   await flush();
   assert.equal(current.run.text, 'new progress');
-  const poll = [...h.timers.values()].find(x => x.ms === 100).fn;
+  const poll = [...h.timers.values()].find(x => x.ms === 250).fn;
   poll(); poll();
   pending[3]([row('latest progress')]);
   await flush();
@@ -148,7 +166,7 @@ test('queued messages run in order with fresh history, captured options and an u
   h.box.value='still editing';
   history=[{role:'agent',agent:'claude-2',text:'first complete answer'}];
   pending[0]({ok:true,text:'first complete answer'}); await flush();
-  assert.equal(asks.length,2); assert.equal(asks[1].agent,'claude-2');
+  assert.equal(asks.length,2); assert.equal(asks[1].agent,'auto'); assert.equal(asks[1].auto_recommend,true);
   assert.equal(asks[1].model,'selected-model'); assert.equal(asks[1].files[0].name,'notes.txt');
   assert.equal(asks[1].history.at(-1).text,'first complete answer');
   assert.equal(h.box.value,'still editing');
@@ -191,7 +209,7 @@ test('unchanged live content preserves the card across clock ticks; changed cont
  h.c.workCard=()=>{renders++;return '<div class="work">'+renders+'</div>';};
  let run={id:'r',started:Date.now()/1000,running:true,text:'same',tags:{conversation:'u:chat:one'}};
  h.c.liveSnap=async()=>[{...run}];h.c.startLive('chat:one');await flush();
- const poll=[...h.timers.values()].find(t=>t.ms===100).fn;
+ const poll=[...h.timers.values()].find(t=>t.ms===250).fn;
  for(let i=0;i<20;i++)await poll();assert.equal(renders,1);assert.equal(replacements,1);
  run={...run,text:'new output'};await poll();assert.equal(replacements,2);
  box=makeBox();await poll();assert.equal(replacements,3);
@@ -372,7 +390,7 @@ test('finished run from polling recovers a lost response without another click',
   const sending=h.c.chatSend(); await flush();
   h.c.S.live.run={id:'done',finished:Date.now()/1000,ok:false};
   h.c.S.live.endedAt=Date.now()-6000;
-  const poll=[...h.timers.values()].find(t=>t.ms===100).fn;
+  const poll=[...h.timers.values()].find(t=>t.ms===250).fn;
   await poll(); await sending;
   assert.equal(h.c.S.sending,false); assert.equal(h.c.S.live,null);
 });
@@ -408,7 +426,7 @@ test('supplements render below their own question and before its answer, includi
   const h=harness();
   const src=readFileSync(new URL('../src/pga/web/app-chats.js',import.meta.url),'utf8');
   const start=src.indexOf('function chatTurnsHtml('), end=src.indexOf('\n}',start)+2;
-  Object.assign(h.c,{esc:String,md:x=>`<p>${x}</p>`,PGATree:{chat:xs=>`<article>${xs[0].text}</article>`},userActs:()=>'<nav>actions</nav>',agentLabel:x=>x,procBlock:()=>'<aside>work</aside>',replyMeta:()=>'',replyActs:()=>''});
+  Object.assign(h.c,{isQaFeed:()=>false,taskFeedOf:()=>null,esc:String,md:x=>`<p>${x}</p>`,PGATree:{chat:xs=>`<article>${xs[0].text}</article>`},userActs:()=>'<nav>actions</nav>',agentLabel:x=>x,procBlock:()=>'<aside>work</aside>',replyMeta:()=>'',replyActs:()=>''});
   vm.runInContext(src.slice(start,end),h.c);
   const html=h.c.chatTurnsHtml([{role:'user',text:'question\n\n[运行中补充]\nextra one\n\n[运行中补充]\nextra two',run:'r'},{role:'agent',text:'answer',agent:'test',run:'r'},{role:'user',text:'next question'}]);
   assert.ok(html.indexOf('question</article>') < html.indexOf('extra one'));
@@ -416,4 +434,100 @@ test('supplements render below their own question and before its answer, includi
   assert.ok(html.indexOf('extra two') < html.indexOf('<aside>work'));
   assert.ok(html.indexOf('extra two') < html.indexOf('next question'));
   assert.equal((html.match(/question-supplement"/g)||[]).length,2);
+});
+
+test('following up on a displayed answer sends one message even with numbered tasks', async () => {
+  const h = harness(), feed = 'chat:summary-0123456789abcdef0123-execute';
+  h.c.S.chat = feed;
+  h.c.S.chatTurns[feed] = [{role:'user', run:'root', text:'Original question'}];
+  h.c.isQaFeed = key => key === feed;
+  const src = readFileSync(new URL('../src/pga/web/app-chats.js', import.meta.url), 'utf8');
+  const start = src.lastIndexOf('document.addEventListener', src.indexOf('[data-qa-reply], [data-qa-clear]'));
+  let click;
+  h.c.document.addEventListener = (type, fn) => { if (type === "click") click = fn; };
+  vm.runInContext(src.slice(start, src.indexOf('function renderChat()', start)), h.c);
+  click({target:{closest:() => ({dataset:{qaReply:'root', qaVersion:'version-2'}})}});
+  const text = '1. 解释原因\n2. 修改文件';
+  h.box.value = text;
+  h.key('Enter');
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.ok(h.calls[0].url.endsWith('/agents/ask'));
+  const {conversation, reply_to, text:sent} = h.calls[0].options.body;
+  assert.deepEqual([conversation, reply_to, sent], [feed, 'version-2', text]);
+});
+
+test('direct input in 对话总集 matches 管理员 dispatch (bypasses client split, forwards manual model & effort)', async () => {
+  const h = harness(), feed = 'chat:summary-0123456789abcdef0123-all';
+  h.c.S.chat = feed;
+  h.c.isQaFeed = key => key === feed;
+  h.c.S.chatAgent = 'claude';
+  h.c.S.chatModel = { [feed]: 'opus' };
+  h.c.S.chatEffort = { [feed]: 'high' };
+  const text = '1. 检查后端\n2. 修复前端';
+  h.box.value = text;
+  h.key('Enter');
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.ok(h.calls[0].url.endsWith('/agents/ask'));
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0].options.body)), {
+    conversation: feed,
+    text,
+    images: [],
+    files: [],
+    effort: 'high',
+    manager_manual_model: true,
+    manager_agent: 'claude',
+    manager_model: 'opus',
+  });
+});
+
+test('direct input in 对话总集 defaults effort to auto and preserves fast from S.chatEffort', async () => {
+  const h = harness(), feed = 'chat:summary-0123456789abcdef0123-all';
+  h.c.S.chat = feed;
+  h.c.isQaFeed = key => key === feed;
+  h.c.S.chatAgent = 'auto';
+  h.c.S.chatEffort = { [feed]: 'fast' };
+  h.box.value = '快速问一下';
+  h.key('Enter');
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].options.body.effort, 'fast');
+  assert.equal(h.calls[0].options.body.manager_manual_model, undefined);
+
+  h.c.S.chatEffort = { [feed]: '' };
+  h.box.value = '自动判断强度';
+  h.key('Enter');
+  await flush();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].options.body.effort, 'auto');
+});
+
+test('follow-up button sits inside replyActs .macts alongside carry-on button with matching txt style', () => {
+  const h = harness();
+  Object.assign(h.c, { esc: String, L: zh => zh, MI: { note: 'n' } });
+  const html = h.c.replyActs({ run: 'r1', version: 'v2', thread: 'chat:task-1', text: 'answer' }, 'chat:task-1');
+  assert.ok(html.startsWith('<div class="macts">') && html.endsWith('</div>'));
+  assert.ok(html.includes('data-source-chat="chat:task-1"') && html.includes('从这里继续'));
+  assert.ok(html.includes('class="txt" data-qa-reply="r1" data-qa-version="v2"') && html.includes('追问这条回答'));
+  assert.ok(html.indexOf('从这里继续') < html.indexOf('追问这条回答'));
+  const chatsSrc = readFileSync(new URL('../src/pga/web/app-chats.js', import.meta.url), 'utf8');
+  const ctStart = chatsSrc.indexOf('function chatTurnsHtml('), ctEnd = chatsSrc.indexOf('\n}', ctStart) + 2;
+  assert.ok(!chatsSrc.slice(ctStart, ctEnd).includes('data-qa-reply'));
+});
+
+test('next request and queued follow-up keep the chosen effort after a low completion report', async () => {
+  const h = harness(), key = h.c.S.chat;
+  h.c.S.chatAgent = 'codex';
+  h.c.S.chatTurns[key] = [{role:'agent', agent:'codex', model:'m', run:'done', how:{effort:'low'}, composer_effort:'high'}];
+  assert.equal(h.c.chatShownChoice(key).effort,'high');
+  h.c.S.chatEffort = {[key]:'xhigh'};
+  assert.equal(h.c.chatShownChoice(key).effort,'xhigh');
+  h.c.queueFollowup();
+  assert.equal(h.c.followups(key)[0].effort,'xhigh');
+  h.c.followups(key).length = 0;
+  await h.c.sendChatTurn('next', false);
+  assert.equal(h.calls.find(r => r.url.endsWith('/agents/ask')).options.body.effort,'xhigh');
+  h.c.S.chatEffort[key] = '';
+  assert.equal(h.c.chatShownChoice(key).effort,'');
 });

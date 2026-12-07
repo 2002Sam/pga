@@ -38,7 +38,7 @@ final class Toasts: NSObject {
     }
     @objc private func motionChanged() { if panel != nil && Alerts.shared.enabled { render() } }
     func restore() {
-        inbox = PetInbox(Store.read("pet-inbox.json", as: [Item].self) ?? [])
+        inbox = PetInbox((Store.read("pet-inbox.json", as: [Item].self) ?? []).filter { $0.kind != "approval" })
         // Migrate pending reminders from the old cards as well.
         for u in Alerts.shared.unread where !inbox.items.contains(where: { $0.key == u.key }) {
             inbox.put(Item(key:u.key, kind:u.kind, title:u.title, sub:u.project ?? "", body:u.text,

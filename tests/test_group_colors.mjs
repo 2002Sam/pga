@@ -8,7 +8,7 @@ vm.runInContext(s.slice(s.indexOf('function stGroupPalette('),s.indexOf('functio
 const hue=x=>Number(x.match(/hsl\((\d+)/)[1]);
 const diff=(a,b)=>Math.min(Math.abs(a-b),360-Math.abs(a-b));
 test('daily and research use warm and cool colors even with identical name hashes',()=>{
- const g=['日常对话','论文思考'].map(name=>({id:name,name}));
+ const g=['默认','论文思考'].map(name=>({id:name,name}));
  const p=c.stGroupPalette(g,g);assert.equal(hue(p.get(g[0].id)),30);assert.equal(hue(p.get(g[1].id)),210);
 });
 test('adjacent groups remain distinct after reordering and hiding middle groups',()=>{

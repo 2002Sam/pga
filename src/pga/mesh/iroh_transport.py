@@ -550,6 +550,13 @@ class IrohTransport:
         actual_port = server.sockets[0].getsockname()[1]
         return f"http://127.0.0.1:{actual_port}"
 
+    def refresh_gateway_address(self, ticket: str):
+        """Keep open page URLs valid when the paired endpoint advertises new routes."""
+        endpoint, peer_id = self._ticket_endpoint(ticket)
+        for key in self._gateway_endpoints:
+            if key[0] == peer_id:
+                self._gateway_endpoints[key] = endpoint
+
     async def close_gateway(self, ticket: str, *, scope: str | None = None):
         """Stop a loopback gateway when its pin is removed or its scope is revoked."""
         _, peer_id = self._ticket_endpoint(ticket)

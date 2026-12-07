@@ -277,6 +277,32 @@ function pmFullOpen(mode) {
   frame.addEventListener('load', () => { frame.contentDocument?.addEventListener('keydown', escape); });
   overlay.append(button, frame); doc.body.appendChild(overlay); button.focus();
 }
+let pmUnreadNames = new Set(), pmUnreadUser = null, pmUnreadBusy = false;
+async function pmRefreshUnreadProjects() {
+  if (!document.getElementById('pmProjects') || !pdVisible() || pmUnreadBusy) return;
+  const uid = S.uid;
+  pmUnreadBusy = true;
+  try {
+    const names = await api('/v1/users/' + uid + '/unread-projects');
+    if (uid === S.uid && Array.isArray(names)) {
+      pmUnreadNames = new Set(names);
+      pmUnreadUser = uid;
+      pmRenderProjects();
+    }
+  } finally { pmUnreadBusy = false; }
+}
+setInterval(() => pmRefreshUnreadProjects().catch(console.warn), 3000);
+
+function pmRecentProjects() {
+  try {
+    const recent = JSON.parse(localStorage.getItem('pmRecentProjects:' + S.uid) || '[]');
+    return Array.isArray(recent) ? recent : [];
+  } catch { return []; }
+}
+window.addEventListener('storage', event => {
+  if (event.key === 'pmRecentProjects:' + S.uid) pmRenderProjects();
+});
+
 function pmRenderProjects() {
   const nav = document.getElementById('pmProjects');
   if (!nav) return;
@@ -286,14 +312,21 @@ function pmRenderProjects() {
   const names = new Set(standalone ? PJ.catalog?.names : targets?.keys());
   const hasCurrentChat = names.has(PM.name);
   names.add(PM.name);
-  const signature = JSON.stringify([[...names], PM.name, hasCurrentChat]);
+  const ordered = [...new Set([...pmRecentProjects().filter(name => names.has(name)), ...names])];
+  const paneId = window.frameElement?._pgaNodeId;
+  const filter = host.ST?.groupSolo;
+  const currentName = filter?.startsWith('pj:') && host.ST.nodes?.some(w => w.id === paneId && w.screenPin)
+    ? filter.slice(3) : PM.name;
+  const signature = JSON.stringify([ordered, currentName, PM.name, hasCurrentChat, pmUnreadUser === S.uid && [...pmUnreadNames]]);
   if (nav.dataset.signature === signature) return;
   nav.dataset.signature = signature;
-  nav.innerHTML = [...names].map(name => {
-    const label = esc(name), current = name === PM.name ? ' aria-current="true"' : '';
-    return (standalone && name !== PM.name) || targets?.has(name)
-      ? `<button type="button" data-pmproject="${label}" title="${label}"${current}>${label}</button>`
-      : `<span${current}>${label}</span>`;
+  nav.innerHTML = ordered.map(name => {
+    const label = esc(name), current = name === currentName ? ' aria-current="true"' : '';
+    const dot = pmUnreadUser === S.uid && pmUnreadNames.has(name)
+      ? `<i class="pm-result-dot" role="img" aria-label="${L('有已完成任务待查看','Unread task result')}"></i>` : '';
+    return standalone || name === PM.name || targets?.has(name)
+      ? `<button type="button" data-pmproject="${label}" title="${label}"${current}>${label}${dot}</button>`
+      : `<span${current}>${label}${dot}</span>`;
   }).join('');
 }
 function pmFoldIcon(button, folded) {
@@ -453,6 +486,10 @@ function pmWire(el) {
     const project = t.closest('[data-pmproject]');
     if (project) {
       const name = project.dataset.pmproject;
+      try {
+        localStorage.setItem('pmRecentProjects:' + S.uid, JSON.stringify([name, ...pmRecentProjects().filter(item => item !== name)]));
+      } catch {}
+      pmRenderProjects();
       if (window.parent === window && Q.get('manager')) {
         if (name === PM.name) return;
         const bridge = window.webkit?.messageHandlers?.pga;
@@ -468,6 +505,7 @@ function pmWire(el) {
         }
         return;
       }
+      if (name === PM.name && !pmHost().ST?.pmProjectTargets?.has(name)) return;
       return pmHost().stPmSwitchProject?.(name, window.frameElement?._pgaNodeId);
     }
     if (t.closest("[data-pmtoggle]")) {

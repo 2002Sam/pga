@@ -135,6 +135,8 @@ def test_the_notepad_is_kept_verbatim_with_its_earlier_versions(tmp_path, monkey
     assert pad.read(user.id)["text"] == "" and pad.read(user.id)["rev"] == 0
     p = pad.write(user.id, "第一个想法\n还是第一个\n\n\n第二个想法  \n", 0)
     assert p["rev"] == 1 and pad.ideas(p["text"]) == ["第一个想法\n还是第一个", "第二个想法"]
+    assert pad.ideas("<<<\n粘贴第一段\n\n粘贴第二段\n>>>\n\n另一个想法") == ["粘贴第一段\n\n粘贴第二段", "另一个想法"]
+    assert pad.ideas("代码：\n```py\na = 1\n\nb = 2\n```\n\n下一条") == ["代码：\n```py\na = 1\n\nb = 2\n```", "下一条"]
     assert open(p["path"]).read() == "第一个想法\n还是第一个\n\n\n第二个想法  \n"     # exactly as written
     with pytest.raises(pad.PadConflict):
         pad.write(user.id, "别的窗口", 0)

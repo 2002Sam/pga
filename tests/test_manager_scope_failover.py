@@ -64,6 +64,72 @@ def test_the_schedule_keeps_each_jobs_next_choices():
     assert jobs[0]["agent"] == "a" and jobs[0]["fallback"] == ["b", "c", "d"]
 
 
+def test_worker_resolves_automatic_effort_against_each_agents_models(rt, user, cfg, monkeypatch):
+    cfg['agents']['codex'] = cfg['agents']['broken']
+    cfg['agents']['antigravity'] = cfg['agents']['good']
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    def options(name, *args):
+        mid = 'worker-a' if name == 'codex' else 'worker-b'
+        return {'models': [{'id': mid, 'efforts': [{'id': 'low'}]}], 'default_model': mid}
+    monkeypatch.setattr('pga.agents.options.options', options)
+    actual_call = router.pool._call
+    attempts = []
+    def capture(name, task, step):
+        attempts.append((name, task.meta.get('model'), task.meta.get('effort')))
+        return actual_call(name, task, step)
+    monkeypatch.setattr(router.pool, '_call', capture)
+    result = router.ask(user, '改一个错字', agent='codex', category='code', failover=True,
+                        fallback=['antigravity'], manager_task_id='test-job', manager_effort='low')
+    assert result['ok']
+    assert attempts == [('codex', 'worker-a', 'low'), ('antigravity', 'worker-b', 'low')]
+
+
+def test_manager_executes_manual_model(rt, user, cfg, monkeypatch):
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    original = router.pool._call
+    seen = []
+
+    def capture(name, task, step):
+        seen.append((name, task.meta.get('model'), task.meta.get('effort'), task.meta.get('lock_model')))
+        return original(name, task, step)
+
+    monkeypatch.setattr(router.pool, '_call', capture)
+    result = router.ask(user, '继续', agent='good', model='chosen', effort='high',
+                        manager_task_id='manual-model', manager_manual_model=True)
+    assert result['ok'] and seen == [('good', 'chosen', 'high', True)]
+
+
+@pytest.mark.parametrize('effort', [None, 'low', 'medium', 'high'])
+def test_manager_uses_compatible_default_and_preserves_manual_effort(rt, user, cfg, monkeypatch, effort):
+    cfg['agents']['codex'] = cfg['agents']['broken']
+    cfg['agents']['antigravity'] = cfg['agents']['good']
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    models = [{'id': mid, 'images': True, 'efforts': [{'id': e} for e in ('low', 'medium', 'high')]}
+              for mid in ('gpt-6-luna', 'gpt-6.2-astra')]
+    monkeypatch.setattr('pga.agents.options.options', lambda *args: {'models': models, 'default_model': 'gpt-6-luna'})
+    actual_call = router.pool._call
+    attempts = []
+    def capture(name, task, step):
+        attempts.append((name, task.meta.get('model'), task.meta.get('effort'), task.meta.get('lock_model'), bool(task.meta.get('lock_effort'))))
+        return actual_call(name, task, step)
+    monkeypatch.setattr(router.pool, '_call', capture)
+    result = router.ask(user, '改为新页面打开', agent='codex', category='quick', failover=True,
+                        fallback=['antigravity'], manager_task_id='manual-effort', effort=effort)
+    assert result['ok']
+    assert [attempt[0] for attempt in attempts] == ['codex', 'antigravity']
+    assert all(model == 'gpt-6-luna' and level == (effort or 'medium') and locked and effort_locked == bool(effort)
+               for _, model, level, locked, effort_locked in attempts)
+
+
+def test_manager_reports_unsupported_manual_effort(rt, user, cfg, monkeypatch):
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    monkeypatch.setattr('pga.agents.options.options', lambda *args: {
+        'models': [{'id': 'gpt-6-luna', 'efforts': [{'id': 'low'}]}], 'default_model': 'gpt-6-luna'})
+    monkeypatch.setattr(router.pool, '_call', lambda *args: pytest.fail('Must not execute Luna'))
+    result = router.ask(user, '继续修改', agent='good', manager_task_id='manual-effort', effort='high')
+    assert not result['ok'] and '推理强度' in result['error']
+
+
 def seed(session, user, key, project, text):
     projectsort.assign(user, key, project)
     session.add(AgentRun(user_id=user.id, workflow='ask', pattern='single', step='run', agent='codex', adapter='x', status='SUCCEEDED',
@@ -112,7 +178,7 @@ def test_everyday_tasks_are_held_too_though_everyday_chats_are_not(session_facto
         assert assoc and '全局联想' in captured[-1]['tail']                   # an ordinary everyday chat: as before
         assoc.clear()
         assert c.post(base + '/agents/ask', json={'conversation': 'chat:daily-task', 'text': '旧结论', 'agent': 'codex', 'scope': '日常对话'}).status_code == 200
-        assert not assoc and '全局联想' not in captured[-1]['tail'] and '<category_scope name="日常对话">' in captured[-1]['context']
+        assert not assoc and '全局联想' not in captured[-1]['tail'] and '<category_scope name="默认">' in captured[-1]['context']
 
 @pytest.mark.parametrize('effort', ['low', 'medium', 'high', 'xhigh'])
 def test_manager_auto_routing_keeps_question_effort(rt, user, provider, cfg, effort):
@@ -123,7 +189,7 @@ def test_manager_auto_routing_keeps_question_effort(rt, user, provider, cfg, eff
     assert result['effort'] == effort
 
 
-def test_manager_uses_codex_across_categories_with_low_quota(rt, user, cfg, monkeypatch):
+def test_manager_requires_enough_codex_quota_across_categories(rt, user, cfg, monkeypatch):
     from pga.agents.quota import Quota
     cfg['agents']['chatgpt'] = cfg['agents']['good']
     cfg['agents']['codex'] = cfg['agents']['spare']
@@ -131,6 +197,8 @@ def test_manager_uses_codex_across_categories_with_low_quota(rt, user, cfg, monk
     router = AgentRouter(rt, AgentPool(rt, cfg))
     monkeypatch.setattr(router, 'quota', lambda name: Quota(0.03 if name == 'codex' else 1.0))
     assert [row['agent'] for row in router.rank('serious')] == ['chatgpt']
+    assert not router.ask(user, '分析这个问题', category='serious', agent='auto', failover=True)['tried']
+    monkeypatch.setattr(router, 'quota', lambda name: Quota(0.1))
     result = router.ask(user, '分析这个问题', category='serious', agent='auto', failover=True)
     assert result['ok'] and result['agent'] == 'codex'
     assert router.ask(user, '修改这个函数', category='code', failover=True)['agent'] == 'codex'
@@ -142,3 +210,82 @@ def test_manager_uses_codex_across_categories_with_low_quota(rt, user, cfg, monk
     router = AgentRouter(rt, AgentPool(rt, cfg))
     result = router.ask(user, '修改这个函数', agent='broken', category='code', failover=True, fallback=['good'])
     assert [row['agent'] for row in result['tried']] == ['broken', 'codex']
+
+
+def test_manager_rechecks_quota_before_starting_assigned_worker(rt, user, cfg, monkeypatch):
+    from pga.agents import quota
+    cfg['agents']['codex'] = cfg['agents']['good']
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    monkeypatch.setattr('pga.agents.options.options', lambda *args: {
+        'models': [{'id': 'gpt-6.2-astra', 'efforts': [{'id': 'medium'}]}]})
+    monkeypatch.setattr(quota, 'for_agent', lambda *args, **kwargs: quota.Quota(0.03))
+    monkeypatch.setattr(router.pool.adapters['codex'], 'run', lambda task: pytest.fail('below quota reserve'))
+    result = router.ask(user, '改一个错字', agent='codex', failover=True, manager_task_id='queued')
+    assert not result['ok'] and result['tried'][0]['status'] == 'SKIPPED'
+    assert '剩余用量不足' in result['error']
+
+@pytest.mark.parametrize(('text', 'override', 'expected'), [
+    ('改一个错字', None, 'low'), ('排查死锁根因', None, 'high'), ('排查死锁根因', 'medium', 'medium'),
+])
+def test_chat_auto_resolves_model_and_effort(rt, user, cfg, monkeypatch, text, override, expected):
+    cfg['agents']['codex'] = cfg['agents']['good']
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    models = [{'id': mid, 'efforts': [{'id': e} for e in ('low', 'medium', 'high')]}
+              for mid in ('gpt-6-luna', 'gpt-6.2-astra')]
+    monkeypatch.setattr('pga.agents.options.options', lambda *args: {'models': models})
+    call = router.pool._call
+    def capture(name, task, step):
+        assert task.meta['model'] == models[0]['id']
+        assert task.meta['effort'] == expected and task.meta['lock_model']
+        assert bool(task.meta.get('lock_effort')) == bool(override)
+        return call(name, task, step)
+    monkeypatch.setattr(router.pool, '_call', capture)
+    result = router.ask(user, text, agent='auto', auto_recommend=True, effort=override)
+    assert result['ok'] and result['agent'] == 'codex'
+
+
+def test_preview_reply_loads_same_chat_history_without_manager_scope(session_factory, session, user, policy, provider, backend, monkeypatch):
+    seed(session, user, 'chat:daily-preview', '日常对话', '先前确认的上下文标记')
+    session.commit()
+    captured = []
+    monkeypatch.setattr(AgentRouter, 'ask', lambda self, u, text, **kw: captured.append(kw) or {'ok': True, 'text': 'done'})
+    app = create_app(session_factory=session_factory, runtime_factory=lambda s: Runtime(s, policy=policy, provider=provider, translation_backend=backend))
+    with TestClient(app) as client:
+        response = client.post(f'/v1/users/{user.id}/agents/ask', json={
+            'conversation': 'chat:daily-preview', 'history_from': 'chat:daily-preview', 'text': '继续上面的方案'})
+    assert response.status_code == 200, response.text
+    assert any('先前确认的上下文标记' in t['text'] for t in captured[-1]['history'])
+
+
+def test_manager_qa_uses_native_defaults_when_catalog_unavailable(rt, user, cfg, monkeypatch):
+    cfg['agents']['codex'] = cfg['agents']['good']
+    cfg['agents']['antigravity'] = cfg['agents']['spare']
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    monkeypatch.setattr('pga.agents.options.options', lambda *a: {'models': [], 'via': 'app-server'})
+    call = router.pool._call
+    def capture(name, task, step):
+        assert name == 'codex'
+        assert 'model' not in task.meta and 'effort' not in task.meta
+        return call(name, task, step)
+    monkeypatch.setattr(router.pool, '_call', capture)
+    result = router.ask(user, '解释缓存为什么有效', agent='auto', failover=True,
+                        manager_task_id='qa-neon', needs_code=False, manager_effort='medium')
+    assert result['ok'] and result['agent'] == 'codex'
+
+
+@pytest.mark.parametrize("kind", ["qa", "execute"])
+@pytest.mark.parametrize("agent", ["auto", "codex"])
+def test_manager_followup_without_dispatch_id_keeps_floor(rt, user, cfg, monkeypatch, kind, agent):
+    cfg['agents']['codex'] = cfg['agents']['good']
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    monkeypatch.setattr('pga.agents.options.options', lambda *args: {
+        'models': [{'id': 'gpt-6.2-astra', 'efforts': [{'id': 'low'}]}]})
+    call = router.pool._call
+    def capture(name, task, step):
+        assert (name, task.meta['model'], task.meta['effort']) == ('codex', 'gpt-6.2-astra', 'low')
+        assert task.meta['lock_model']
+        return call(name, task, step)
+    monkeypatch.setattr(router.pool, '_call', capture)
+    key = f"chat:mt-{'a'*20}-{kind}-{'b'*32}"
+    result = router.ask(user, '继续', agent=agent, conversation=key, effort='minimal', model='gpt-6-luna')
+    assert result['ok']

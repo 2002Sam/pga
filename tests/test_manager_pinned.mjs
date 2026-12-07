@@ -95,3 +95,71 @@ test('the manager links to each answer in the shared feed and shows its status',
   const css = fs.readFileSync(new URL('app.css', root), 'utf8'), last = css.lastIndexOf('#pmdoc .pdnote {');
   assert.match(css.slice(last, css.indexOf('}', last)), /border:0 !important;.*background:none; box-shadow:none/);
 });
+
+test('multiple category managers stay active simultaneously and preserve pinned slots', () => {
+  const ma = manager('ma', 'A', {bw: 480, ord: 0, screenPin: {x: 0}, el: {hidden: false, querySelector: () => ({contentWindow: {S: {}, pmRenderProjects() { ma.rendered = (ma.rendered || 0) + 1; }}} )}});
+  const a = {id: 'a', type: 'win', key: 'chat:a', group: 'A', ord: 1, bw: 560};
+  const mb = manager('mb', 'B', {bw: 480, ord: 2, managerParked: true, el: {hidden: true, querySelector: () => ({contentWindow: {S: {}, pmRenderProjects() { mb.rendered = (mb.rendered || 0) + 1; }}} )}});
+  const b = {id: 'b', type: 'win', key: 'chat:b', group: 'B', ord: 3, bw: 560};
+  const {c} = setup([ma, a, mb, b]);
+  c.stMapTime = () => 100;
+  c.stPmActivate(mb);
+  assert.equal(ma.managerParked, undefined);
+  assert.ok(ma.screenPin, 'activating another manager must not unpin the first manager');
+  assert.equal(ma.el.hidden, false);
+  assert.equal(mb.managerParked, false);
+  assert.equal(mb.el.hidden, false);
+  c.stPmInit({v: 5, pmPages: 1});
+  assert.equal(ma.managerParked, undefined);
+  assert.equal(mb.managerParked, false);
+  c.stPmUpdateProjects([ma, a, mb, b], [ma, a, mb, b], new Map());
+  assert.equal(ma.rendered, 1);
+  assert.equal(mb.rendered, 1);
+
+  mb.screenPin = {x: 480};
+  vm.runInContext(stage.slice(stage.indexOf('function stManagerBesideOrder('), stage.indexOf('function stWsLook(')), c);
+  const ordered = c.stManagerBesideOrder([a, b, ma, mb], [ma, a, mb, b]);
+  assert.deepEqual(ordered.map(w => w.id), ['ma', 'a', 'mb', 'b']);
+});
+
+test('switching category inside a pinned manager keeps that conversation fixed', async () => {
+  const pin = {x: 40, y: 2, width: 480};
+  const managerA = manager('ma', 'A', {screenPin: pin});
+  const chatB = {id:'b', type:'win', key:'chat:b', group:'B'};
+  const {c} = setup([managerA, chatB]);
+  c.ST.pmProjectTargets = new Map([['B', {node:chatB}]]);
+  c.ST.pos = new Map([['b', {pinPageX:540}]]);
+  c.stGroupToggle = id => { c.ST.groupSolo = id; };
+  const scrolls = [];
+  c.stScrollTo = x => scrolls.push(x);
+  assert.equal(await c.stPmSwitchProject('B', 'ma'), managerA);
+  assert.equal(managerA.screenPin, pin);
+  assert.equal(c.ST.groupSolo, 'pj:B');
+  assert.deepEqual(scrolls, [540]);
+});
+
+test('switching category inside an unpinned manager keeps opening the target manager on the canvas', async () => {
+  const ma = manager('ma', 'A', {bw: 480, ord: 0});
+  const a = {id: 'a', type: 'win', key: 'chat:a', group: 'A', ord: 1, bw: 560};
+  const b = {id: 'b', type: 'win', key: 'chat:b', group: 'B', ord: 2, bw: 560};
+  const {c} = setup([ma, a, b]);
+  c.ST.pmProjectTargets = new Map([['A', {node: a, time: 1}], ['B', {node: b, time: 2}]]);
+  c.ST.pos = new Map([['a', {x: 0}], ['b', {x: 600}]]);
+  const calls = [];
+  c.pmPanelStageOpen = async id => { calls.push(id); return null; };
+
+  await c.stPmSwitchProject('B', 'ma');
+  assert.deepEqual(calls, ['b']);
+});
+
+test('selecting a category with an already pinned manager never borrows the outgoing window position', async () => {
+  const pin = {x:340,y:2,width:480,moved:true};
+  const a = manager('a','A'), b = manager('b','B',{screenPin:{...pin}});
+  const {c} = setup([a,b]);
+  c.ST.pmProjectTargets = new Map([['B',null]]);
+  c.stGroupToggle = id => { c.ST.groupSolo = id; };
+  c.stFocus = id => { c.ST.focus = id; };
+  assert.equal(await c.stPmSwitchProject('B','a'),b);
+  assert.equal(c.ST.groupSolo,'pj:B'); assert.equal(c.ST.focus,'b');
+  assert.deepEqual(b.screenPin,pin);
+});

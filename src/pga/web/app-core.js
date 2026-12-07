@@ -23,7 +23,7 @@ function chatReportedChoice(key) {
   if (live?.agent && (live.env?.model || live.model))
     return {agent:live.agent, model:live.env?.model || live.model, effort:live.env?.effort || live.effort, id:live.id};
   const turn = S.chatTurns?.[key]?.findLast(t => t.role === 'agent' && !t.error && !t.multi && t.agent && (t.model || t.how?.model));
-  if (turn) return {agent:turn.agent, model:turn.model || turn.how.model, effort:turn.how?.effort || turn.effort, id:turn.version || turn.run};
+  if (turn) return {agent:turn.agent, model:turn.model || turn.how.model, effort:turn.composer_effort ?? (turn.requested_effort || turn.how?.effort || turn.effort), id:turn.version || turn.run};
   return S.chatAssignments?.[key];
 }
 function chatShownChoice(key) {
@@ -37,7 +37,7 @@ function chatShownChoice(key) {
   const reported = opts?.models?.find(m => m.id === effective?.model || m.aliases?.includes(effective?.model) ||
     (m.api_model && m.api_model === effective?.model))?.id || effective?.model;
   const model = reported || explicit || opts?.default_model || '';
-  return {agent, model, effort:effective?.effort || (effective?.id ? '' : S.chatEffort?.[key]) || ''};
+  return {agent, model, effort:S.chatEffort?.[key] ?? effective?.effort ?? ''};
 }
 function chatChoiceSave(key = chatChoiceKey(), manual = true) {
   S.chatChoiceBaseline = manual ? {key, turn:chatReportedChoice(key)?.id || ''} : null;
@@ -64,6 +64,11 @@ const ago = (iso) => { if (!iso) return ""; const s = (Date.now() - new Date(iso
    holds it. done / warn stay longer than a plain note. key: a later card with the same key takes this one's place, unless
    this one carries more (prio). toast(text) is the plain note. */
 const NT_ICON = { info: "i", done: "✓", warn: "!", run: "…" };
+function noticeHost() {
+  let box = document.getElementById("ntbox");
+  if (!box) { box = document.createElement("div"); box.id = "ntbox"; box.setAttribute("aria-live", "polite"); document.body.appendChild(box); }
+  return box;
+}
 function notice(o) {
   try { const top = window.top; if (top !== window && top.location.origin === location.origin && top.notice) return top.notice(o); } catch {}
   const saved = o.kind === 'done' && o.key ? window.pgaNotifications?.record(o) : null;
@@ -71,8 +76,7 @@ function notice(o) {
     if (o.kind === 'done') window.petShow({...o, cornerCard:true});
     else if (o.kind === 'warn' && !window.PGA_NATIVE?.petNotifications) return window.petShow(o);
   }
-  let box = document.getElementById("ntbox");
-  if (!box) { box = document.createElement("div"); box.id = "ntbox"; box.setAttribute("aria-live", "polite"); document.body.appendChild(box); }
+  const box = noticeHost();
   const kind = o.kind || (/失败|出错|错误|没能|不能|无法|error|fail|cannot|could not/i.test(`${o.title || ""} ${o.text || ""}`) ? "warn" : "info");
   const old = o.key && [...box.children].find((c) => c.dataset.key === o.key);
   if (old && (old._prio || 0) > (o.prio || 0) && Date.now() - old._at < 15000) return old;
@@ -108,7 +112,7 @@ function notice(o) {
   });
   c.addEventListener("pointerenter", () => clearTimeout(c._t)); c.addEventListener("pointerleave", arm);
   box.prepend(c);
-  const ordinary = [...box.children].filter(card => !card.dataset.choice);
+  const ordinary = [...box.children].filter(card => !card.dataset.choice && !card.dataset.approvalId);
   for (const extra of ordinary.slice(4)) extra.remove();
   arm();
   return c;

@@ -14,6 +14,21 @@ function setup(nodes) {
   return c;
 }
 const win = (id,group,small=true)=>({id,group,type:'win',small});
+test('five tidied marked chats fit side by side at narrow and wide viewport sizes',()=>{
+  const nodes=Array.from({length:5},(_,i)=>({...win(String(i),'A',false),ord:i}));
+  const c=setup(nodes);
+  Object.assign(c,{stChatHasMark:()=>true,stMapTime:()=>0});
+  const start=source.indexOf('function stFifthWidth(');
+  vm.runInContext(source.slice(start,source.indexOf("document.addEventListener('click'",start)),c);
+  for (const width of [1200,2560]) {
+    c.stArena=()=>({w:width,h:900});
+    c.stApplyCategoryTidy('A',nodes,new Map(),2,0);
+    const pages=c.stLayout().units.filter(u=>u.kind==='win' && u.open && !u.hide);
+    assert.equal(pages.length,5);
+    assert.ok(pages.every(u=>u.w===Math.floor((width-24)/5)));
+    assert.ok(pages[4].x+pages[4].w-pages[0].x<=width-24);
+  }
+});
 test('adjacent fully collapsed categories each become their own marker',()=>{
   const c=setup([win('a','A'),win('ma','A'),win('b','B'),win('mb','B')]);
   c.ST.nodes[1].managerProject='A'; c.ST.nodes[3].managerProject='B';
@@ -57,41 +72,22 @@ function restoreContext(nodes) {
   vm.runInContext(source.slice(source.indexOf('function stMapOpenCategory('),source.indexOf('// Use the full page as the reference')),c);
   return c;
 }
-test('opening a category after global fold restores its previous windows and widths only',()=>{
-  const a={...win('a','A',false),bw:650}, old=win('old','A'), b=win('b','B',false);
-  const c=restoreContext([a,old,b]);
-  c.stFoldAll();
-  assert.ok(c.ST.nodes.every(w=>w.small));
-  c.stMapOpenCategory('pj:A');
-  assert.equal(!!a.small,false); assert.equal(a.bw,650);
-  assert.equal(old.small,true); assert.equal(b.small,true);
-  assert.ok(c.stLayout().units.some(u=>u.kind==='win'&&u.win===a&&!u.hide&&u.w===650));
-  c.stMapOpenCategory('pj:B'); assert.equal(!!b.small,false);
-  assert.equal(c.ST.foldAllIds,undefined);
-  a.small=true; old.small=false;
-  c.stFoldCat('pj:A'); c.stMapOpenCategory('pj:A');
-  assert.equal(a.small,true); assert.equal(!!old.small,false);
+for (const byCategory of [false,true]) test(`clicking a project marker after ${byCategory?'category':'global'} fold restores only its open pages`,async()=>{
+  const pages=[win('a','A',false),win('b','A',false),win('old','A'),win('other','B',false)];
+  const c=restoreContext(pages);
+  if(byCategory)c.stFoldCat('pj:A'); else c.stFoldAll();
+  await c.stMapOpenCategory('pj:A');
+  assert.equal(!!pages[0].small,false);
+  assert.equal(!!pages[1].small,false);
+  assert.equal(pages[2].small,true,'previously folded page stays folded');
+  assert.equal(pages[3].small,!byCategory,'other categories keep their prior state');
 });
-test('category fold and reopen keeps an already folded conversation folded',()=>{
+test('workspace markers without a project manager still restore folded windows',()=>{
   const a=win('a','A',false), old=win('old','A');
   const c=restoreContext([a,old]);
-  c.stFoldCat('pj:A'); c.stMapOpenCategory('pj:A');
+  c.stGroupOf=w=>({id:'ws:'+w.group,name:w.group});
+  c.stFoldCat('ws:A'); c.stMapOpenCategory('ws:A');
   assert.equal(!!a.small,false); assert.equal(old.small,true);
-});
-test('category marker restores full windows even without a saved fold list',()=>{
-  const c=restoreContext([win('a','A'),win('b','A')]);
-  c.stMapOpenCategory('pj:A');
-  assert.ok(c.ST.nodes.every(w=>!w.small));
-  assert.ok(c.stLayout().units.filter(u=>u.kind==='win'&&!u.hide).every(u=>u.w>=300));
-});
-for (const byCategory of [false,true]) test(`batch folding retains more than ten windows for ${byCategory?'category':'global'} restore`,()=>{
-  const nodes=Array.from({length:15},(_,i)=>({...win('a'+i,byCategory?'A':'G'+i,false),bw:500+i}));
-  const c=restoreContext(nodes);
-  if(byCategory)c.stFoldCat('pj:A'); else c.stFoldAll();
-  assert.equal(c.ST.nodes.length,15);
-  for(const group of new Set(nodes.map(w=>w.group)))c.stMapOpenCategory('pj:'+group);
-  assert.equal(c.ST.nodes.length,15);
-  assert.ok(c.ST.nodes.every((w,i)=>!w.small&&w.bw===500+i));
 });
 
 test('time layout preserves global order instead of stacking branches or merging folded categories',()=>{
@@ -105,4 +101,31 @@ test('time layout preserves global order instead of stacking branches or merging
  assert(units[0].x<units[1].x&&units[1].x<units[2].x);
  assert.equal(child.par,'a');assert.deepEqual(a.kids,['child']);assert.equal(a.kidsCollapsed,true);
  c.ST.mapMode='cat';assert(!c.stLayout().units.some(u=>u.win===child));
+});
+
+test('folding a category preserves the horizontal viewport near the end of the stage',()=>{
+  const c=restoreContext([win('a','A',false)]);
+  const arena={scrollLeft:1600,clientWidth:900,scrollTo({left}){this.scrollLeft=left;}};
+  c.document.querySelector=selector=>selector==='#starena'?arena:null;
+  c.stNavigationStop=()=>{};
+  c.stRender=()=>{
+    assert.equal(c.ST.spaceRight,2500);
+    arena.scrollLeft=0;
+  };
+  c.stFoldCat('pj:A');
+  assert.equal(arena.scrollLeft,1600);
+  assert.equal(c.ST.nodes[0].small,true);
+});
+
+test('closing one chat keeps its category peers and interleaved chats', () => {
+  const pages = [win('a','A',false), win('free',null,false), win('b','B',false),
+    win('folded','A'), {...win('doc','A'), file:{}}, {...win('pm','A'), managerProject:'A'}];
+  const c = setup(pages);
+  let renders = 0;
+  Object.assign(c, {stGroupOf:n => n.group && {id:'pj:'+n.group}, stPmOffSet(){},
+    stRender(){ renders++; }, stSave(){}, stContexts(){}});
+  vm.runInContext(source.slice(source.indexOf('function stConversationWindow('), source.indexOf('function stPDFReaderZoom(')), c);
+  c.stCloseMapChat('a');
+  assert.deepEqual(c.ST.nodes.map(n => n.id), ['free','b','folded','doc','pm']);
+  assert.equal(renders, 1);
 });

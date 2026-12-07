@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+const core=fs.readFileSync('src/pga/web/app-core.js','utf8');
+const choices=core.slice(core.indexOf('function chatReportedChoice('),core.indexOf('function chatChoiceSave('));
 const src=fs.readFileSync('src/pga/web/app-model-rail.js','utf8');
 function setup(){
  const options={models:[{id:'gpt-6-astra',efforts:[{id:'medium'},{id:'high'}]}],default_model:'gpt-6-astra',default_effort:'medium'};
  const S={chat:'chat:a',chatAgent:'codex',agentOpts:{codex:options},agents:[{name:'codex'},{name:'chatgpt'}],chatModel:{},chatEffort:{},view:'chats'};
  const window={parent:{},addEventListener(){}},values=new Map();let renders=0;
  const ctx=vm.createContext({S,window,localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)},store:{set(){}},api:async()=>options,rerenderComposer:()=>renders++,setInterval(){},console});
- vm.runInContext(src,ctx);return {ctx,S,window,values,get renders(){return renders;}};
+ vm.runInContext(choices,ctx);vm.runInContext(src,ctx);return {ctx,S,window,values,get renders(){return renders;}};
 }
 const p={label:'Codex high',agent:'codex',model:'gpt-6-astra',effort:'high'};
 test('presets include all nine requested choices and safely recover invalid storage',()=>{
@@ -73,6 +75,7 @@ test('clearing multi on one chat does not clear a newly selected chat',async()=>
 test('new chat does not inherit previous multi-answer or dispatch state',async()=>{
  const handlers=[];const S={chat:'old',multi:['codex','chatgpt'],dispatchPlan:{text:'old'}};
  const c=vm.createContext({S,DR:{},window:{addEventListener(){}},document:{addEventListener:(type,fn)=>{if(type==='click')handlers.push(fn);}},closeCtx(){},renderTimeline(){},renderChatList(){},renderChat(){},history:{replaceState(){}},qs:()=>'', $:()=>null});
+ vm.runInContext(choices,c);
  vm.runInContext(fs.readFileSync('src/pga/web/app-events.js','utf8'),c);
  const button={id:'newChat',dataset:{},hasAttribute:()=>false};
  await handlers[0]({target:{closest:s=>s.includes('#newChat')?button:null}});
@@ -99,7 +102,7 @@ test('recent models ignore unavailable entries and corrupted storage, scoped by 
 test('picker catalog includes every backend model including a single-model agent',()=>{
  const h=setup();h.ctx.opts={codex:{models:[{id:'new',label:'New',efforts:[{id:'ultra'}],default_effort:'ultra'},{id:'other'}]},chatgpt:{models:[{id:'only'}]}};
  const rows=JSON.parse(vm.runInContext('JSON.stringify(mrCatalog(opts))',h.ctx));
- assert.deepEqual(rows.map(p=>p.model),['new','other','only']);assert.equal(rows[0].effort,'ultra');
+ assert.deepEqual(rows.map(p=>p.model),['new','other','only']);assert.equal(rows[0].effort,'');
 });
 test('a picker opened for another conversation cannot change the new conversation',async()=>{
  const h=setup();assert.equal(await h.window.mrApply(p,'chat:old'),false);assert.equal(h.renders,0);
@@ -120,6 +123,25 @@ test('agents with implicit defaults remain selectable and unavailable agents are
  assert.equal(await h.window.mrApply({agent:'hermes',model:'',effort:''},'chat:a',h.ctx.opts.hermes),true);
  assert.equal(h.S.chatAgent,'hermes');assert.equal(vm.runInContext('mrRecent()[0].agent',h.ctx),'hermes');
  await assert.rejects(h.window.mrApply({agent:'gemini',model:'x',effort:''}));
+});
+
+test('selecting fast in chat defaults model to deepseek and leaving fast restores previous model',()=>{
+ const handlers=[];let composerRenders=0, draws=0;
+ const S={uid:'u',chat:'chat:a',chatAgent:'codex',chatModel:{'chat:a':'gpt-6-astra'},chatEffort:{'chat:a':'high'},agents:[{name:'codex'},{name:'deepseek'}],agentOpts:{deepseek:{default_model:'deepseek-chat',models:[{id:'deepseek-chat',efforts:[]}]}}};
+ const c=vm.createContext({S,DR:{},window:{addEventListener(){},mrDraw(){draws++;}},document:{addEventListener:(type,fn)=>{if(type==='change')handlers.push(fn);}},chatChoiceKey:()=>S.chat,chatChoiceSave(){},rerenderComposer(){composerRenders++;},renderChat(){},closeCtx(){},$:()=>null});
+ vm.runInContext(choices,c);
+ vm.runInContext(fs.readFileSync('src/pga/web/app-events.js','utf8'),c);
+ handlers[0]({target:{id:'chatEffort',value:'fast'}});
+ assert.equal(S.chatAgent,'deepseek');
+ assert.equal(S.chatModel['chat:a'],'deepseek-chat');
+ assert.equal(S.chatEffort['chat:a'],'fast');
+ assert.equal(composerRenders,1);
+ assert.equal(draws,1);
+ handlers[0]({target:{id:'chatEffort',value:'medium'}});
+ assert.equal(S.chatAgent,'codex');
+ assert.equal(S.chatModel['chat:a'],'gpt-6-astra');
+ assert.equal(S.chatEffort['chat:a'],'medium');
+ assert.equal(composerRenders,2);
 });
 
 test('Hermes native default accepts and remembers a per-conversation reasoning choice',async()=>{

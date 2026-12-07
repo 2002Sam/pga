@@ -70,7 +70,7 @@ const conversationSidebar = {
     }
     const items = [...itemsByKey.values()].sort((a, b) => String(b.last || "").localeCompare(String(a.last || "")));
     const query = $("#historySearch").value.trim().toLowerCase();
-    const projectOf = x => PJ.catalog?.of?.[pjCanonical(x.item)] || x.project || "";
+    const projectOf = x => PJ.catalog?.of?.[pjCanonical(x.item)] || pjName(x);
     const titleOf = x => x.title || L("新对话", "New chat");
     const row = (x, flag = "") => {
       const title = esc(titleOf(x));
@@ -83,7 +83,7 @@ const conversationSidebar = {
       html = matches.map(x => row(x)).join("") || `<div class="rgrp">${L("没有匹配的会话", "No matching chats")}</div>`;
     } else {
       const projects = new Map(), fixed = [], marked = [], recent = [];
-      const named = name => name && name !== "日常对话" && name !== PJN;
+      const named = name => !!name;
       for (const x of items) {
         const key = pjCanonical(x.item), name = projectOf(x), label = labels[key] || labels[x.item];
         if (named(name)) {
@@ -93,13 +93,13 @@ const conversationSidebar = {
         const pin = pinned.has(key) || label?.pin, flag = flags.get(key);
         if (pin) fixed.push(row(x));
         if (flag || label?.mark) marked.push(row(x, flag?.digit || ""));
-        if (!named(name) && !pin && !flag && !label?.mark) recent.push(row(x));
+        if (name === PJN && !pin && !flag && !label?.mark) recent.push(row(x));
       }
       for (const name of PJ.catalog?.names || []) if (named(name) && !projects.has(name)) projects.set(name, []);
       let folders = "";
       for (const [name, chats] of projects) {
         const count = this.projects.get(name) || 0, attr = esc(name);
-        folders += `<button type="button" class="history-project" data-history-project="${attr}" aria-expanded="${!!count}"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v1H6l-3 8-1-11Zm1 11h13l3-8"/></svg><span>${attr}</span><i aria-hidden="true">${count ? "⌄" : "›"}</i></button>`;
+        folders += `<div class="history-project-row"><button type="button" class="history-project" data-history-project="${attr}" aria-expanded="${!!count}"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v1H6l-3 8-1-11Zm1 11h13l3-8"/></svg><span>${attr}</span><i aria-hidden="true">${count ? "⌄" : "›"}</i></button><button type="button" class="txt" data-pjmgr="${attr}" title="${esc(L('打开分类管理员', 'Open category manager'))}" aria-label="${attr} · ${L('管理员', 'Manager')}">◎</button></div>`;
         if (count) folders += `<div class="history-project-chats">${chats.slice(0, count).map(x => row(x)).join("") || `<small>${L("暂无会话", "No chats yet")}</small>`}${chats.length > count ? `<button type="button" class="history-more" data-history-more="${attr}">${L("显示更多", "Show more")}</button>` : ""}</div>`;
       }
       html = section(L("项目", "Projects"), folders) + section(L("固定对话", "Pinned"), fixed.join("")) +

@@ -38,11 +38,12 @@ def project_name(user, name):
 
 def category(user, key):
     if is_manager(key):                                   # a category's manager answers from inside that category
-        return ((user.preferences or {}).get("project_managers") or {}).get(key)
+        name = ((user.preferences or {}).get("project_managers") or {}).get(key)
+        return projectsort.EVERYDAY if name == projectsort.LEGACY_EVERYDAY else name
     st = projectsort.state(user)
     public = canonical(qa_pool.public_key(key))
     name = st["of"].get(public) or next((st["of"][k] for k in qa_pool.feed_keys(public) if k in st["of"]), None)
-    return (st.get("merged") or {}).get(name, name) if name else None
+    return (st.get("merged") or {}).get(name, name) if name else (projectsort.EVERYDAY if public.startswith("chat:free-") else None)
 
 
 def members(user, name, include_archived=False):
@@ -466,6 +467,8 @@ def manager_key(user, name):
     managers = dict((user.preferences or {}).get("project_managers") or {})
     if key not in managers:                               # a renamed category keeps the manager (and its history) it had
         key = next((k for k, v in managers.items() if v == name), key)
+        if key not in managers and name == projectsort.EVERYDAY:
+            key = next((k for k, v in managers.items() if v == projectsort.LEGACY_EVERYDAY), key)
     if managers.get(key) != name:
         managers[key] = name
         user.preferences = {**(user.preferences or {}), "project_managers": managers}
@@ -532,6 +535,23 @@ def save_refs(user, shown, refs):
 def _said(excerpt, n=3):
     """An import's last questions, from the excerpt PGA kept (its session file is not read here)."""
     return [re.sub(r"\s+", " ", m.group(1)).strip() for m in re.finditer(r"^User: (.+?)(?=^\w+: |\Z)", excerpt or "", re.M | re.S)][-n:]
+
+
+def unread_projects(rt, user):
+    state = projectsort.state(user)
+    projects = {canonical(key): name for key, name in state["of"].items()}
+    archived = {canonical(k) for k in (user.preferences or {}).get("archived_chats", [])}
+    conversation = AgentRun.data["conversation"].as_string()
+    keys = rt.session.scalars(select(conversation).distinct().where(
+        AgentRun.user_id == user.id, AgentRun.workflow == "ask", AgentRun.parent_id.is_(None),
+        AgentRun.status == "SUCCEEDED", AgentRun.data["result_unread"].as_boolean().is_(True)))
+    names = set()
+    for key in keys:
+        key = canonical(qa_pool.public_key(key))
+        if key in projects and key not in archived and not is_manager(key):
+            name = projects[key]
+            names.add((state.get("merged") or {}).get(name, name))
+    return sorted(names)
 
 
 def activity(rt, user, name):

@@ -12,7 +12,7 @@ function harness() {
     stAttach:(parent,made)=>attached.push(...made), branchBackendReady:async()=>true });
   vm.runInContext(source.slice(source.indexOf('function branchOptions('),source.indexOf('window.stBranchAt')),context);
   const start=source.indexOf('async function stGrowBranches(');
-  vm.runInContext(source.slice(start,source.indexOf('/* ------------------------------------------------ the notepad',start)),context);
+  vm.runInContext(source.slice(start,source.indexOf('/* ------------------------------------------------ the plan page',start)),context);
   return {context,n,calls,attached};
 }
 test('Branch delegates to the existing conversation frame',async()=>{

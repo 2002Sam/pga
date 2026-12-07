@@ -80,11 +80,20 @@ test('reading groups count Han and Latin text, retain short sections and keep ex
     return blocks.flatMap(b=>b.sectionSlot?.rows.length?[b.sectionSlot.rows]:[]);
   }
   const paragraph=n=>'Observations '+('provide '.repeat(n-2))+'evidence.';
-  assert.deepEqual(group([paragraph(50),paragraph(60),paragraph(70)]),[[0,1,2]]);
-  assert.deepEqual(group([paragraph(100),paragraph(95),'Joint Pose Refinement. '+paragraph(125)]),[[0,1],[2]]);
-  assert.deepEqual(group(['中'.repeat(215)+'。','译'.repeat(135)+'。','文'.repeat(200)+'。']),[[0,1],[2]]);
+  assert.deepEqual(group([paragraph(20),paragraph(30),paragraph(49)]),[[0,1],[2]]);
+  assert.deepEqual(group([paragraph(49),paragraph(45),'Joint Pose Refinement. '+paragraph(125)]),[[0,1],[2]]);
+  assert.deepEqual(group(['中'.repeat(215)+'。','译'.repeat(135)+'。','文'.repeat(200)+'。']),[[0],[1],[2]]);
+  assert.deepEqual(group([paragraph(10),paragraph(50),paragraph(49),paragraph(2)]),[[0],[1],[2,3]]);
   assert.equal(context.readingPDFReadLength('物体 pose refinement [2, 3]'),3.2);
   assert.equal(context.readingPDFCanPause('The loss is defined as:', 'L = R + D.'),false);
   assert.equal(context.readingPDFCanPause('L = R + D.', 'where D is the distance.'),false);
-  assert.deepEqual(group([paragraph(360),paragraph(12)]),[[0,1]]);
+  assert.deepEqual(group([paragraph(360),paragraph(12)]),[[0],[1]]);
+});
+
+test('first-line indents split justified prose at uniform line spacing',()=>{
+  vm.runInContext(fs.readFileSync('src/pga/web/app-reading-pdf-insert.js','utf8'),ctx);
+  const items=[50,50,62,50,50,62,50].map((x,i)=>run('A full line of text.',x,150+i*12,210));
+  const blocks=ctx.readingPDFBlocks(items,viewport,lib);
+  const parts=ctx.readingPDFParagraphBlocks(blocks,items,viewport,lib);
+  assert.deepEqual(Array.from(parts,b=>Array.from(b.indices)),[[0,1],[2,3,4],[5,6]]);
 });

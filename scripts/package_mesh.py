@@ -30,7 +30,7 @@ REQUIRED = (
     "scripts/package_mesh.py", "scripts/postgres_image.py",
     "deploy/compose.postgres.yml", "deploy/linux/Dockerfile", "deploy/linux/Dockerfile.dockerignore", "deploy/linux/docker-compose.yml",
     "deploy/linux/entrypoint.sh", "deploy/linux/install-linux.sh", "deploy/linux/ensure-user-node-cli.sh",
-    "deploy/linux/README.md", "deploy/linux/iroh-docker.sh", "deploy/windows/network.ps1", "deploy/windows/network.cmd",
+    "deploy/linux/README.md", "deploy/linux/iroh-docker.sh", "deploy/linux/repair-workspace.sh", "deploy/windows/network.ps1", "deploy/windows/network.cmd",
     "deploy/windows/install-wsl.ps1", "deploy/windows/setup-wsl-node.sh", "deploy/windows/README.md",
     "deploy/iroh-relay/compose.yaml", "deploy/iroh-relay/install.sh",
     "deploy/iroh-safari/Caddyfile", "deploy/iroh-safari/Dockerfile", "deploy/iroh-safari/Dockerfile.dockerignore",

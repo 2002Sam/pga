@@ -29,6 +29,17 @@ def test_silence_is_unknown_and_output_is_started():
     live.finish(lid, True)
 
 
+def test_watchdog_only_claims_silent_runs():
+    for action, expected in ((lambda lid: None, True), (live.stop, False),
+                             (lambda lid: live.append(lid, 'working'), False)):
+        lid = live.start('test')
+        try:
+            action(lid)
+            assert live.stop_if_unresponsive(lid) is expected
+        finally:
+            live.finish(lid, True)
+
+
 @pytest.mark.parametrize('error', ['401 unauthorized', 'quota exhausted', 'network unavailable', 'unexpected failure'])
 def test_exception_switches_and_report_persists(rt, user, cfg, monkeypatch, error):
     pool = AgentPool(rt, cfg)
@@ -64,6 +75,7 @@ def test_timer_is_ten_seconds_and_cleaned_up(rt, cfg, monkeypatch):
     monkeypatch.setattr(pool.adapters['coder'], 'run', lambda task: AgentResult(ok=True, text='done'))
     task = pool._task('coder', 'test', system='', kind='code', workspace=None, permissions='read_only', timeout_s=30, want_json=False, meta={'manager_failover':True})
     step = pool._call('coder', task, 'run')
+    assert step.result.status == 'TIMEOUT'
     assert events == [10.0, 'cancel', 'join']
     assert step.result.data['start_check']['state'] == 'unknown'
 

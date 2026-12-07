@@ -82,19 +82,23 @@ test('continuation includes a short progress note or current task without tool a
   assert.equal(c.workStatus({},[{t:'think',text:'private reasoning'},{t:'tool',tool:'Read',secs:1}],'',true),'正在继续处理 · 已读取文件，正在分析');
 });
 
-test('adjacent mixed tools share one disclosure while failed calls remain reachable', () => {
+test('expanded trace renders flat semantic steps with failed calls directly reachable', () => {
   const c = setup();
-  const steps = ['Bash','WebSearch','Bash','WebSearch','Bash'].map((tool,i) =>
-    ({t:'tool', id:String(i), tool, secs:0, error:i === 4}));
+  const steps = [
+    {t:'tool', id:'0', tool:'Bash', title:'git status -sb', secs:0.2},
+    {t:'tool', id:'1', tool:'WebSearch', title:'pga docs', secs:0.4},
+    {t:'tool', id:'2', tool:'Bash', title:'git diff', secs:0.1},
+    {t:'tool', id:'3', tool:'WebSearch', title:'node test', secs:0.3},
+    {t:'tool', id:'4', tool:'Bash', title:'git status', secs:0.1, error:true, exit_code:128}
+  ];
   const state = {run:{id:'grouped',steps,text:'正在整理结果'}};
   c.workCard(state);
   state.folds.set('progress:grouped',true);
   const html = c.workCard(state);
   assert.match(html,/3 次命令 · 2 次网页检索/);
-  assert.equal((html.match(/class="work-group"/g)||[]).length,1);
-  assert.equal((html.match(/class="hstep tool-progress"/g)||[]).length,0);
-  state.folds.set('group:grouped:0',true);
-  assert.equal((c.workCard(state).match(/class="hstep tool-progress"/g)||[]).length,5);
+  assert.equal((html.match(/class="hstep tool-progress proc-row"/g)||[]).length,5);
+  assert.match(html,/检查 git 状态/);
+  assert.match(html,/退出码 128/);
 });
 
 test('collapsed progress and saved answers show the effort of their own run', () => {
@@ -105,29 +109,67 @@ test('collapsed progress and saved answers show the effort of their own run', ()
   assert.match(c.replyMeta({}), /推理强度：未知/);
 });
 
-test('saved tool chunks end at prose and preserve call order', () => {
+test('saved timeline keeps semantic steps and notes in exact execution order', () => {
   const c = setup();
-  const steps = ['Bash','Edit','note','Read','Bash'].map(tool =>
-    tool === 'note' ? {t:'note',text:'中间说明'} : {t:'tool',tool});
+  const steps = [
+    {t:'tool',tool:'Bash',title:'git status',secs:0.2},
+    {t:'tool',tool:'Edit',title:'/repo/app.js',diff:[12,3],secs:0.3},
+    {t:'note',text:'中间说明'},
+    {t:'tool',tool:'Read',title:'/repo/README.md',lines:'L1-58',secs:0.1},
+    {t:'tool',tool:'Bash',title:'pytest tests/test_live_stream.py',secs:1.2,exit_code:1,error:true}
+  ];
   const html = c.howBlock({steps}, {});
-  assert.equal((html.match(/class="work-group"/g) || []).length, 2);
-  assert.match(html, /Bash[\s\S]*Edit[\s\S]*<\/details>[\s\S]*中间说明[\s\S]*class="work-group"[\s\S]*Read[\s\S]*Bash/);
+  assert.match(html, /检查 git 状态[\s\S]*app\.js[\s\S]*\+12[\s\S]*中间说明[\s\S]*README\.md[\s\S]*#L1-58[\s\S]*test_live_stream\.py[\s\S]*退出码 1/);
 });
 
-test('compact tool trail keeps a pending edit visible and hides command input', () => {
+test('live progress collapses to one specific status line by default and reveals detailed tool calls when expanded', () => {
   const c = setup(), run = {id:'trail', steps:[
     {t:'tool',tool:'Edit',title:'/project/src/app.js'},
-    {t:'tool',tool:'Read',title:'/project/README.md',secs:1},
-    {t:'tool',tool:'Bash',title:'pytest secret',secs:0,error:true},
+    {t:'tool',tool:'Read',title:'/project/README.md',lines:'L1-58',secs:1},
+    {t:'tool',tool:'Bash',title:'pytest secret',secs:0,error:true,exit_code:1},
     {t:'tool',tool:'Bash',title:'sensitive command',secs:0}
   ]};
-  const state = {run}, html = c.workCard(state);
-  const trail = html.match(/<ul class="work-actions"[\s\S]*?<\/ul>/)[0];
-  assert.equal((trail.match(/<li /g)||[]).length,3);
-  assert.match(trail,/app.js[\s\S]*进行中/);
-  assert.match(trail,/运行测试[\s\S]*失败/);
-  assert.doesNotMatch(trail,/secret|sensitive|\/project|README/);
+  const state = {run}, collapsed = c.workCard(state);
+  assert.doesNotMatch(collapsed,/class="work-actions|class="work-trail|class="work-live-foot/);
+  assert.match(collapsed,/class="wst"[^>]*>正在编辑 app\.js</);
+  assert.doesNotMatch(collapsed,/secret|sensitive|\/project/);
   state.folds.set('progress:trail', true);
-  assert.doesNotMatch(c.workCard(state),/class="work-actions"/);
-  assert.doesNotMatch(c.workActionTrail(run.steps, {finished:1}),/进行中/);
+  const expanded = c.workCard(state);
+  assert.match(expanded,/class="steps proc-timeline"/);
+  assert.match(expanded,/app\.js/);
+  assert.match(expanded,/README\.md[\s\S]*#L1-58/);
+  assert.match(expanded,/测试[\s\S]*退出码 1/);
+  assert.match(expanded,/class="work-live-foot"[\s\S]*处理中/);
+  assert.doesNotMatch(c.workActionTrail(run.steps, {finished:1}),/work-live-foot|proc-dot/);
+});
+
+test('universal cross-model step formatter handles explicit summaries, shell file reads, file badges and thinking', () => {
+  const c = setup();
+  const explicit = c.describeStep({t:'tool',tool:'Bash',summary:'check git status and files',title:'git status',exit_code:128,sandbox:true});
+  assert.equal(explicit.subject,'check git status and files');
+  assert.equal(explicit.exitCode,128);
+  assert.equal(explicit.shield,true);
+
+  const sedRead = c.describeStep({t:'tool',tool:'Bash',title:"sed -n '1,58p' /Users/alice/repo/README.md"});
+  assert.equal(sedRead.kind,'read');
+  assert.equal(sedRead.file,'README.md');
+  assert.equal(sedRead.lines,'#L1-58');
+
+  const pyRead = c.describeStep({t:'tool',tool:'read_file',title:'/repo/test_linux_support.py',lines:'L1-93'});
+  assert.equal(pyRead.file,'test_linux_support.py');
+  assert.equal(pyRead.lines,'#L1-93');
+  assert.match(c.renderProcLine(pyRead),/ficon-py[\s\S]*test_linux_support\.py[\s\S]*#L1-93/);
+
+  const gitRead = c.describeStep({t:'tool',tool:'Read',title:'/repo/.gitignore',lines:'L1-25'});
+  assert.match(c.renderProcLine(gitRead),/ficon-git[\s\S]*\.gitignore[\s\S]*#L1-25/);
+
+  const thinkOnly = {id:'r0',running:true,steps:[{t:'think',text:'## 先分析需求\n细节内容',secs:2.4}]};
+  assert.match(c.workCard({run:thinkOnly}),/class="wst"[^>]*>思考了 2\.4s · 先分析需求</);
+
+  const thinkRun = {id:'r1',running:true,text:'```python\nprint(1)\n```',steps:[{t:'think',text:'## 先分析需求\n细节内容',secs:2.4}]};
+  const thinkState = {run:thinkRun};
+  const thinkHtml = c.workCard(thinkState);
+  assert.match(thinkHtml,/class="wtext md"[\s\S]*print\(1\)/);
+  thinkState.folds.set('progress:r1', true);
+  assert.match(c.workCard(thinkState),/思考了 2\.4s[\s\S]*先分析需求/);
 });

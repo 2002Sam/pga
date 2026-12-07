@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from pga import permissions, qa_pool
+from pga import __version__, permissions, qa_pool
 from pga.aims import AimError, AimService
 from pga.bodies import BodyError, BodyService
 from pga.evolution import EvolutionError, EvolutionService, r0_state, r0_tick
@@ -208,7 +208,7 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             if app.state.mesh:
                 await app.state.mesh.close()
 
-    app = FastAPI(title="Perpetual Generalist Agent", version="0.1.0", lifespan=lifespan,
+    app = FastAPI(title="Perpetual Generalist Agent", version=__version__, lifespan=lifespan,
                   description="Phase 1 core: translation gateway, responsibilities, tension, allocator, quota, audit.")
 
     from pga.filepreview import router as preview_router
@@ -678,19 +678,54 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
     @app.get("/v1/users/{user_id}/conversation-projects")
     def conversation_projects(user_id: uuid.UUID, rt: Runtime = Depends(get_rt)):
         from pga import category_actions, projectsort, recycle
+        from pga.db.models import AgentRun
         u = user_or_404(rt, user_id)
-        if not projectsort.state(u).get("empty_cleanup"):
+        st = projectsort.state(u)
+        if not st.get("empty_cleanup") or not st.get("default_category_v1"):
             u = rt.session.get(User, user_id, with_for_update=True, populate_existing=True)
+            st = projectsort.state(u)
+            if not st.get("default_category_v1"):
+                prefs = dict(u.preferences or {})
+                for field in ("project_managers", "scoped_chats"):
+                    prefs[field] = {k: projectsort.EVERYDAY if v == projectsort.LEGACY_EVERYDAY else v
+                                    for k, v in prefs.get(field, {}).items()}
+                shared = dict(prefs.get("project_shared", {}))
+                old = shared.get(projectsort.LEGACY_EVERYDAY)
+                if old and projectsort.EVERYDAY not in shared:
+                    shared[projectsort.EVERYDAY] = {**old, "project": projectsort.EVERYDAY}
+                    prefs["project_shared"] = shared
+                u.preferences = prefs
+                conversation = AgentRun.data["conversation"].as_string()
+                for key in rt.session.scalars(select(conversation).where(
+                        AgentRun.user_id == u.id, conversation.like("chat:free-%")).distinct()):
+                    st["of"].setdefault(key, projectsort.EVERYDAY)
+                st["default_category_v1"] = True
+                projectsort.save(u, st)
             category_actions.clean_empty(rt.session, u)
         st = projectsort.state(u)
         merged = st.get("merged") or {}
         archived = set(recycle.archived(u))
         groups = st.get("archived_groups", {})
-        return {"names": list(dict.fromkeys(merged.get(p, p) for p in st["list"] if p not in groups)),
-                "archived_groups": list(groups), "archived_keys": sorted(archived),
+        return {"names": list(dict.fromkeys(merged.get(p, p) for p in [*st["list"], projectsort.EVERYDAY] if p not in groups or p == projectsort.EVERYDAY)),
+                "archived_groups": list(groups), "category_aliases": list(merged), "archived_keys": sorted(archived),
                 "deleted_keys": (u.preferences or {}).get("deleted_chat_keys", []),
                 "of": {k: merged.get(v, v) for k, v in st["of"].items()},
                 "drafts": {k: v for k, v in st.get("drafts", {}).items() if not k.startswith("chat:mt-") and k not in archived}}
+
+    @app.post("/v1/users/{user_id}/conversation-projects/rename")
+    def rename_conversation_project(user_id: uuid.UUID, body: dict, rt: Runtime = Depends(get_rt)):
+        from pga import projectsort
+        user = user_or_404(rt, user_id)
+        rt.session.refresh(user, with_for_update=True)
+        old, name = body.get("old"), body.get("name")
+        if not isinstance(old, str) or not isinstance(name, str):
+            raise HTTPException(422, "Section names are required")
+        try:
+            name = projectsort.rename(user, old, name)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        rt.session.commit()
+        return {"project": name}
 
     @app.post("/v1/users/{user_id}/conversation-actions")
     def conversation_action(user_id: uuid.UUID, body: dict, rt: Runtime = Depends(get_rt)):
@@ -755,6 +790,11 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/v1/users/{user_id}/unread-projects")
+    def unread_projects(user_id: uuid.UUID, rt: Runtime = Depends(get_rt)):
+        from pga import project_context
+        return project_context.unread_projects(rt, user_or_404(rt, user_id))
 
     @app.get("/v1/users/{user_id}/project-activity")
     def project_activity(user_id: uuid.UUID, project: str, rt: Runtime = Depends(get_rt)):
@@ -4146,6 +4186,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
                     body["history"] = chat_history(rt, u, src)
             from pga import projectsort
             pst = projectsort.state(u)
+            if ckey.startswith("chat:free-") and ckey not in pst["of"]:
+                pst["of"] = {**pst["of"], ckey: projectsort.EVERYDAY}
+                projectsort.save(u, pst)
             if ckey in pst.get("drafts", {}):
                 pst["drafts"] = {k: v for k, v in pst["drafts"].items() if k != ckey}
                 projectsort.save(u, pst)
@@ -5379,7 +5422,9 @@ def create_app(session_factory: sessionmaker[Session] | None = None,
         out = []
 
         def answer(a) -> dict:
-            return {"agent": (a.data or {}).get("agent") or a.agent, "text": _answer(a.output) or "", "error": a.error, "run": str(a.id),
+            data = a.data or {}
+            return {**{k: data[k] for k in ("composer_effort", "requested_effort") if k in data},
+                    "agent": data.get("agent") or a.agent, "text": _answer(a.output) or "", "error": a.error, "run": str(a.id),
                     "at": (a.finished_at or a.started_at).isoformat(), "model": (a.data or {}).get("model"), "how": how(a),
                     "rating": ((a.data or {}).get("rating") or {}).get("value", 0), **({"multi": True} if (a.data or {}).get("multi") else {}),
                     **({"split_alt": True} if (a.data or {}).get("split_alt") else {})}

@@ -105,7 +105,7 @@ async function dispatchGo() {
   const p = S.dispatchPlan; if (!p) return;
   const tasks = p.tasks.filter((t) => t.on); if (!tasks.length) return;
   if (!S.chat) S.chat = `chat:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  const key = S.chat, acc = S.acc?.[key] || S.acc?.["*new"] || {};
+  const key = S.chat;
   S.dispatchPlan = null; $("#chatText").value = ""; S.chatDraft = "";
   let note;
   try { note = await api(`/v1/users/${S.uid}/chats/note`, { body: { conversation: key, text: p.text } }); } catch (err) { toast(err.message); return; }
@@ -121,7 +121,7 @@ async function dispatchGo() {
     dispatchStage(key, [entry.tasks[entry.tasks.length - 1]]);
     const text = `${t.text}\n\n${L(`（这是从上面那条消息里拆出来的第 ${i + 1} 项，共 ${tasks.length} 项：${titles}。其余各项另有 agent 在同时处理。只做你这一项；不要改动和这一项无关的地方，也不要撤销别人的改动。）`,
       `(This is item ${i + 1} of ${tasks.length} split from the message above: ${titles}. Other agents are doing the other items at the same time. Do only yours; do not touch what is not part of it, nor undo others' changes.)`)}`;
-    api(`/v1/users/${S.uid}/agents/ask`, { body: { text, agent: t.agent || "auto", conversation: tk, history: hist, access: acc.access || "auto", folder: acc.folder || "", mcp: !!acc.mcp } })
+    api(`/v1/users/${S.uid}/agents/ask`, { body: { text, agent: t.agent || "auto", conversation: tk, history: hist } })
       .then((r) => { S.dispatchLive[tk] = r?.error && !r?.text ? "error" : "done"; })
       .catch(() => { S.dispatchLive[tk] = "error"; })
       .finally(() => { dispatchWindowRefresh(tk, S.dispatchLive[tk]); boardRefresh(key, { keys: [tk] }); loadTimeline(); });

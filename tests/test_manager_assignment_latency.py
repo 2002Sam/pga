@@ -33,11 +33,11 @@ def test_submit_assigns_within_three_seconds(engine, policy, provider, backend, 
         if slow_planner:
             await asyncio.sleep(5)
         return json.dumps({'tasks': [{'kind': 'code', 'parts': [1], 'needs_code': True}]})
-    monkeypatch.setattr(manager_dispatch, '_deepseek', planner)
+    monkeypatch.setattr(manager_dispatch, '_request_plan', planner)
     refresh_done = threading.Event()
     balance_started = threading.Event()
     if slow_planner:
-        # A second remote dependency can still be in flight when a local worker is chosen.
+        # The manager's Codex-only assignment must not depend on DeepSeek's balance.
         monkeypatch.setenv('DEEPSEEK_API_KEY', 'test-key')
         def balance(*args, **kwargs):
             balance_started.set()
@@ -80,6 +80,6 @@ def test_submit_assigns_within_three_seconds(engine, policy, provider, backend, 
             durable, = s.get(AgentRun, uuid.UUID(entry['run'])).data['dispatch']['tasks']
             assert (durable['agent'], durable['task_id']) == (task['agent'], task['task_id'])
         print(f'manager-submit {elapsed:.3f}s, agent={task["agent"]}')
-        assert not slow_planner or balance_started.is_set()
+        assert not balance_started.is_set()
         assert elapsed <= 3.0
         assert task['agent'] == 'codex'

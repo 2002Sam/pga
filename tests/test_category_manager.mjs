@@ -6,7 +6,7 @@ const src = fs.readFileSync(new URL('../src/pga/web/app-manager.js', import.meta
 const conv = (key, title, last, extra = {}) => ({ key, title, last, first: last, turns: 2, summary: '', topic: null, asked: [], kind: 'chat', agent: '', ...extra });
 function setup(data, wins = []) {
   const box = { innerHTML: '', scrollTop: 0 }, sent = [];
-  const ctx = { S: { uid: 'u' }, ST: { nodes: wins.map(w=>({type:"win",...w})) }, stWins: () => wins, stBusy: () => false,
+  const ctx = { setInterval() {}, S: { uid: 'u' }, ST: { nodes: wins.map(w=>({type:"win",...w})) }, stWins: () => wins, stBusy: () => false,
     api: async (url, opts) => { sent.push(opts.body); return data; }, esc: (s) => String(s ?? ''), L: (zh) => zh, ago: () => '刚刚', hueOf: () => 10,
     document: { documentElement: { dataset: { pmfull: 'graph' } }, querySelector: (q) => q === '#pmtree' ? box : null, querySelectorAll: () => [], addEventListener() {} }, addEventListener() {}, CSS: { escape: (s) => s } };
   ctx.window = ctx; vm.runInNewContext(src, ctx);
@@ -51,6 +51,14 @@ test('opening a category uses one stable normal stage window and deduplicates si
   assert.equal(opened[0].key, DATA.manager); assert.equal(opened[0].options.managerProject, 'PGA');
   await t.ctx.mgOpen('PGA');
   assert.equal(t.sent.length, 1); assert.equal(t.ctx.ST.nodes.length, 1);
+});
+
+test('a folded category click registers the category even with a restored manager window', async () => {
+  const t = setup(DATA, [{key:DATA.manager, managerProject:'PGA'}]);
+  t.ctx.S.view = 'stage';
+  t.ctx.stOpen = key => { assert.equal(key, DATA.manager); return {}; };
+  await t.ctx.mgOpen('PGA', {managerOnly:true});
+  assert.deepEqual({...t.sent[0]}, {project:'PGA', manager_only:true, create_category:true});
 });
 
 test('returning to a loading category opens the latest choice instead of its invalidated request', async () => {

@@ -46,3 +46,39 @@ test('hiding the browser tab skips live paints and restoring it paints the lates
  const poll=h.timers[0]();await flush();h.frames.shift()();await poll;
  assert.deepEqual(h.painted,[2]);
 });
+
+test('a sibling composer keeps the frame for every key and the next idle poll paints the latest revision',async()=>{
+ const h=setup();
+ let now=100000;
+ h.c.Date=class extends Date { static now(){return now;} };
+ h.c.top={document:{}};
+ h.S.stageDormant=false;
+ h.c.startLive('chat:test');
+ // Typing can begin after the card scheduled a frame but before it paints.
+ await flush();h.c.top.pgaTypingUntil=now+300;h.frames.shift()();await flush();
+ for(let revision=2;revision<=25;revision++){
+   now+=200;h.c.top.pgaTypingUntil=now+300;
+   h.rows[0]=turn(revision);await h.timers[0]();
+   assert.equal(h.S.live.run.revision,revision);
+   assert.equal(h.frames.length,0);
+ }
+ assert.deepEqual(h.painted,[]);
+ now+=301;
+ const poll=h.timers[0]();await flush();h.frames.shift()();await poll;
+ assert.deepEqual(h.painted,[25]);
+});
+
+test('unchanged progress requests no animation frames, even after many ticks', async () => {
+ const h=setup();
+ h.S.stageDormant=false;
+ h.c.startLive('chat:test');
+ await flush();h.frames.shift()();await flush();
+ // Guard against a regression scheduling a frame on every idle tick.
+ for(let i=0;i<60;i++){
+   const tick=h.timers[0]();
+   await flush();
+   assert.equal(h.frames.length,0);
+   await tick;
+ }
+ assert.deepEqual(h.painted,[1]);
+});

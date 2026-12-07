@@ -168,3 +168,41 @@ def test_worker_coalesces_completions_and_clears_pending_on_failure(session_fact
     assert len(queued) == 1
     queued[0]()
     assert len(updates) == 2 and not titles.pending(user.id, "chat:title")
+
+
+def test_qa_feed_title_stays_fixed_everywhere(rt, user):
+    from pga import project_context, qa_pool
+    from pga.api.app import create_app
+    from pga.timeline import Timeline
+
+    defaults = project_context.manager_defaults(user, "PGA")
+    feed_key = defaults["all"]["key"]
+    assert qa_pool.is_feed(feed_key) and not qa_pool.is_feed("chat:title")
+    turn(rt, user, "一段很长的提问内容应该不会变成总集标题", "回答", key=feed_key)
+
+    # Stale/manual names in preferences or via set_title/API are rejected and repaired.
+    user.preferences = {**user.preferences, "chat_titles": {feed_key: "被改掉的名字"}}
+    set_title(user, feed_key, "手动命名", source="manual")
+    assert user.preferences["chat_titles"][feed_key] == qa_pool.FEED_TITLE
+
+    user.preferences = {**user.preferences, "chat_titles": {feed_key: "旧名字"}}
+    project_context.manager_defaults(user, "PGA")
+    assert user.preferences["chat_titles"][feed_key] == qa_pool.FEED_TITLE
+
+    user.preferences = {**user.preferences, "chat_titles": {feed_key: "另一名字"}}
+    rt.session.commit()
+    app = create_app()
+    endpoint = lambda name: next(r.endpoint for r in app.routes if getattr(r, "name", None) == name)
+
+    put_res = endpoint("chats_title")(user.id, {"key": feed_key, "title": "想要改名"}, rt)
+    assert put_res["title"] == qa_pool.FEED_TITLE
+    assert user.preferences["chat_titles"][feed_key] == qa_pool.FEED_TITLE
+
+    listed = endpoint("chats_list")(user.id, limit=80, rt=rt)
+    assert next(c for c in listed if c["key"] == feed_key)["title"] == qa_pool.FEED_TITLE
+
+    one = endpoint("chats_one")(user.id, feed_key, rt)
+    assert one["title"] == qa_pool.FEED_TITLE
+
+    tl_item = next(i for i in Timeline(rt).items(user, utcnow() - timedelta(days=1)) if i.key == feed_key)
+    assert tl_item.title == qa_pool.FEED_TITLE

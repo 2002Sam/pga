@@ -948,7 +948,15 @@ class CodexServer:
                 self.rpc.request("environment/add", {"environmentId": identity, "execServerUrl": url,
                                  "connectTimeoutMs": 25000}, 30)
                 self.workspace_environment = identity
-            info = self.rpc.request("environment/info", {"environmentId": identity}, 30)
+            # Codex bounds each worker initialize handshake to 10 seconds even
+            # when environment/add specifies a longer connection timeout.
+            for attempt in range(3):
+                try:
+                    info = self.rpc.request("environment/info", {"environmentId": identity}, 30)
+                    break
+                except RpcRejected as exc:
+                    if attempt == 2 or "timed out waiting for exec-server initialize handshake" not in str(exc):
+                        raise
         path = urlsplit(info.get("cwd") or "")
         if path.scheme != "file" or path.netloc or not path.path.startswith("/"):
             raise ValueError("execution device did not provide a workspace")

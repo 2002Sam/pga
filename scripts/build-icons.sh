@@ -1,23 +1,31 @@
 #!/usr/bin/env bash
-# Rebuild web / PWA / macOS icons: the approved headshot on an orange rounded tile.
-# Requires macOS sips and iconutil; no image-generation API or Python packages.
+# Rebuild icons from the supplied transparent PGA wordmark. Requires Pillow.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HEAD="$ROOT/docs/media/pga-witch-cat-head.png"
-SOURCE="$ROOT/docs/media/pga-witch-cat-logo-orange.png"        # full tile: web, favicon, PWA
-MAC="$ROOT/docs/media/pga-witch-cat-logo-orange-macos.png"     # Apple 824/1024 grid: Dock icon
+SOURCE="$ROOT/docs/media/pga-hat-lettering.png"
 OUT="$ROOT/src/pga/web/icons"
-command -v sips >/dev/null
-command -v iconutil >/dev/null
-mkdir -p "$OUT"
-[[ "${1:-}" == --compose ]] && python3 "$ROOT/scripts/make-orange-logo.py" "$HEAD" "$SOURCE" "$MAC"   # needs Pillow
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+python3 - "$SOURCE" "$WORK" <<'PYTHON'
+import sys
+from PIL import Image, ImageOps
+from pathlib import Path
+
+art = Image.open(sys.argv[1]).convert("RGBA")
+bounds = art.getchannel("A").point(lambda alpha: 255 if alpha > 8 else 0).getbbox()
+for name, width in [("web", 992), ("mac", 824)]:
+    mark = ImageOps.contain(art.crop(bounds), (width, width), Image.Resampling.LANCZOS)
+    tile = Image.new("RGBA", (1024, 1024))
+    tile.paste(mark, ((1024 - mark.width) // 2, (1024 - mark.height) // 2))
+    tile.save(Path(sys.argv[2]) / (name + ".png"))
+PYTHON
+SOURCE="$WORK/web.png"
+MAC="$WORK/mac.png"
 sips -z 1024 1024 "$SOURCE" --out "$OUT/logo.png" >/dev/null
 for entry in logo-128:128 favicon-16:16 favicon-32:32 favicon-48:48 icon-192:192 icon-512:512 apple-touch-icon:180; do
   name="${entry%:*}"; size="${entry#*:}"
   sips -z "$size" "$size" "$SOURCE" --out "$OUT/$name.png" >/dev/null
 done
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/PGA.iconset"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" "$MAC" --out "$WORK/PGA.iconset/icon_${size}x${size}.png" >/dev/null

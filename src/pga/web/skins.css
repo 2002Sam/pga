@@ -556,11 +556,11 @@ html.embed body::before, body:has(> .app.onstage)::before { content:none; }
 #vStage #stmap {
   transition: left .28s cubic-bezier(.2,.8,.2,1);
 }
-#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) .stnode.t-win:not(.focus, .held) > .stwin:not(.max, .stmemowin) {
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) .stnode.t-win:not(.focus, .held, .st-screen-pinned) > .stwin:not(.max, .stmemowin) {
   filter: var(--stage-unfocused-filter, contrast(.97) saturate(.96) blur(.2px));
   opacity: var(--stage-unfocused-opacity, .96);
 }
-#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) .stnode.t-win:not(.focus, .held):hover > .stwin:not(.max, .stmemowin) {
+#vStage:not(.overview, .hasmax):has(.stnode.t-win.focus:not([hidden], .small)) .stnode.t-win:not(.focus, .held, .st-screen-pinned):hover > .stwin:not(.max, .stmemowin) {
   filter: var(--stage-unfocused-hover-filter, none);
   opacity: var(--stage-unfocused-hover-opacity, .99);
 }
@@ -911,12 +911,12 @@ html.stage-page :is(input, textarea)::placeholder { color: var(--dim); opacity: 
   text-shadow: none;
 }
 #vStage #stmi i.on {
-  filter: brightness(.78);
-  background: color-mix(in srgb, var(--accent) 38%, var(--panel)) !important;
+  filter: none;
+  background: color-mix(in srgb, #808080 55%, var(--panel)) !important;
 }
 #vStage #stmi .st-chat-tab .mdraft.page-focused { background:transparent; }
 #vStage #stmi .mdraft.page-focused {
-  background: color-mix(in srgb, var(--accent) 38%, var(--panel));
+  background: color-mix(in srgb, #808080 55%, var(--panel));
   color: var(--text);
   opacity: 1;
   font-weight: 600;

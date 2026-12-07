@@ -133,13 +133,27 @@ function pgApply(snap) {
     if (!n.pad && !n.file && n.prog) PG.pending.set(n.id, n.prog); }
   if (!ST.nodes.some((n) => n.pad)) stPadOut();                              // the notepad is not on this page: it waits, kept
   const v = snap?.view || {}; ST.groupFold = v.groupFold || {}; ST.groupSolo = ST.groupSolo || v.groupSolo || null;
+  if (ST.groupSolo === "pj:日常对话") ST.groupSolo = "pj:默认";
   ST.foldCatIds = {...v.foldCatIds}; ST.foldAllIds = [...(v.foldAllIds || [])];
   ST.timeManualOrder = !!v.timeManualOrder;
   const wantedFocus = normalized.remap.get(v.focus) || v.focus;
   ST.focus = stWins().some((w) => w.id === wantedFocus) ? wantedFocus : stWins().find((w) => !w.pad)?.id || stWins()[0]?.id || null;
   _stSavePG(); if (normalized.changed && PG.ready && !PG.t) PG.t = setTimeout(() => pgSaveCur(), 500); stRender(); stContexts(); stListItems?.(); stMap?.();
   pgKick();
-  requestAnimationFrame(() => { const a = $("#starena"); if (!a) return; const sl = Math.max(0, (v.sl || 0) - (v.spaceLeft || 0)); if (sl + a.clientWidth > a.scrollWidth) stGrow?.(sl + a.clientWidth); a.scrollLeft = sl; stMap?.(); if (typeof stPmRestored === "function") stPmRestored(); });
+  requestAnimationFrame(() => {
+    const a = $("#starena"); if (!a) return;
+    let sl = Math.max(0, (v.sl || 0) - (v.spaceLeft || 0));
+    if (ST.chatPinLayoutKey) {
+      const focused = ST.nodes.find(n => n.id === ST.focus);
+      const pos = ST.pos.get(ST.focus);
+      // Panning can leave focus in an earlier category. Restore where the user was reading.
+      if (!pos || pos.pinPageX != null || focused?.screenPin)
+        sl = stPinScrollTarget(sl, Number.isFinite(v.sl) ? null : focused) ?? sl;
+    }
+    if (sl + a.clientWidth > a.scrollWidth) stGrow?.(sl + a.clientWidth);
+    a.scrollLeft = sl; stMap?.();
+    if (typeof stPmRestored === "function") stPmRestored();
+  });
 }
 function pgKick() {                                // windows already loaded (kept across the switch, or loaded before the pages came in): no load to wait for
   for (const n of stWins()) { const f = n.el?.querySelector("iframe"); try { if (PG.pending.has(n.id) && f?.contentDocument?.readyState === "complete" && f.contentDocument.querySelector("#cdlg")) pgRestore(n, f); } catch {} }

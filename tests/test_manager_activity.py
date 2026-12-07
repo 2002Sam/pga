@@ -75,17 +75,21 @@ def test_live_and_saved_progress_metadata_match_without_reading_transcripts(rt, 
     assert (row['model'], row['effort'], row['requested_effort']) == ('reported-model','medium','high')
     assert row['progress'][0]['text'] == '检查按钮文件'
     assert 'private reasoning' not in str(row['progress'])
+    live.finish(lid, True, text='最终回答')
+    finished = P.activity(rt, user, 'PGA')[0]
+    assert finished['answer'] == '最终回答'
+    assert datetime.fromisoformat(finished['answered_at']).timestamp() >= now.timestamp()
     saved = live.manager_record(lid)
     parent = AgentRun(id=rid, user_id=user.id, workflow='ask', pattern='single', step='workflow',
         agent='codex', adapter='pool', status='SUCCEEDED', prompt='实现按钮', output='全部完成',
-        data={'conversation':key,'agent':'codex','effort':'high'}, started_at=now)
+        data={'conversation':key,'agent':'codex','effort':'high'}, started_at=now, finished_at=now)
     session.add(parent);session.flush()
     session.add(AgentRun(user_id=user.id, parent_id=rid, workflow='ask', pattern='single', step='run',
         agent='codex', adapter='test', status='SUCCEEDED', data=saved, started_at=now))
     session.flush()
     monkeypatch.setattr(live, '_RUNS', {})
     row = P.activity(rt, user, 'PGA')[0]
-    assert row['answer'] == '全部完成'
+    assert row['answer'] == '全部完成' and row['answered_at'] == parent.finished_at.isoformat()
     assert (row['model'],row['effort'],row['requested_effort']) == ('reported-model','medium','high')
     assert any(x.get('tool') == 'Read' for x in row['progress'])
     assert 'private reasoning' not in str(row['progress'])

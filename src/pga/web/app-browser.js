@@ -17,6 +17,10 @@ function fpBrowserPost(op, data = {}) {
   if (!fpBrowserAvailable()) return false;
   try { window.webkit.messageHandlers.pga.postMessage({ kind: 'browser', op, ...data }); return true; } catch { return false; }
 }
+function fpStageHorizontalWheel() {
+  const arena = S.view === 'stage' && document.getElementById('starena');
+  return !!arena && arena.scrollWidth > arena.clientWidth;
+}
 function fpBrowserSync() {
   if (!fpBrowserAvailable() || FP_BROWSER.frame) return;
   FP_BROWSER.frame = requestAnimationFrame(() => {
@@ -24,7 +28,7 @@ function fpBrowserSync() {
     const en = fpActive(), panel = FILE_PANEL.host;
     const visible = en?.browser && en.web !== 'about:blank' && panel && !panel.hidden && !document.hidden && !document.querySelector('.modal, dialog[open]');
     const r = visible && en.viewport?.getBoundingClientRect();
-    const payload = r && r.width > 0 && r.height > 0 ? { id: en.id, url: en.web, stageWheel:S.view==='stage', viewportWidth: innerWidth,
+    const payload = r && r.width > 0 && r.height > 0 ? { id: en.id, url: en.web, stageWheel:S.view==='stage', stageHorizontalWheel:fpStageHorizontalWheel(), viewportWidth: innerWidth,
       rect: { x: r.x, y: r.y, width: r.width, height: r.height } } : null;
     const signature = JSON.stringify(payload);
     if (signature === FP_BROWSER.signature) return;

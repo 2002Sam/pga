@@ -23,3 +23,16 @@ docs/media/v[0-9]-*.svg
 docs/media/s[0-9]-*.svg
 .DS_Store
 node_modules/
+
+# Private mesh credentials.
+mesh.yaml
+
+.mesh.yaml.join
+
+mesh.iroh.yaml
+.mesh.iroh.yaml*
+
+/deploy/iroh-relay/relay.toml
+
+# Machine-specific environment switcher entries.
+/src/pga/web/local-environments.js

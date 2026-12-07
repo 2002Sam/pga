@@ -4,11 +4,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import secrets
 from pathlib import Path
 
 from . import iroh_pair
+
+log = logging.getLogger(__name__)
 
 MAX_MESSAGE = 16 * 1024 * 1024
 
@@ -96,8 +99,17 @@ async def open_gateway(runtime, peer):
         if key != peer:
             await ws.close(1008)
             return
-        connection = await transport._session_for(addr, peer, "exec-session")
-        stream = await connection.open_bi()
+        try:
+            connection = await transport._session_for(addr, peer, "exec-session")
+            stream = await connection.open_bi()
+        except Exception as exc:
+            from iroh import IrohError
+            reason = exc.kind().name if isinstance(exc, IrohError) else type(exc).__name__
+            if isinstance(exc, IrohError) and "application protocol" in exc.debug_message().lower():
+                reason = "incompatible application protocol"
+            log.warning("Workspace session setup failed (%s)", reason)
+            await ws.close(1011, "could not establish execution session")
+            return
         try:
             send, recv = stream.send(), stream.recv()
 
@@ -129,9 +141,12 @@ async def open_gateway(runtime, peer):
             await bridge(ws)
         except ConnectionClosed:
             pass
-        except Exception:
+        except Exception as exc:
+            from iroh import IrohError
+            kind = exc.kind().name if isinstance(exc, IrohError) else type(exc).__name__
+            log.warning("Workspace stream failed (%s)", kind)
             # Do not expose the capability URL, address hints or raw worker messages.
-            await ws.close(1011, "execution device unavailable")
+            await ws.close(1011, "execution stream failed")
 
     server = await serve(forward, "127.0.0.1", 0, origins=[None], max_size=MAX_MESSAGE)
     return server, f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}{token}"

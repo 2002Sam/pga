@@ -62,7 +62,7 @@ final class EmbeddedBrowser {
             precise: event.hasPreciseScrollingDeltas,
             shiftKey: modifiers.contains(.shift), rightButton: rightButton,
             controlKey: modifiers.contains(.control), metaKey: modifiers.contains(.command),
-            stageWheel: page.stageWheel
+            stageWheel: page.stageWheel, horizontalPan: page.stageHorizontalWheel
         ) else { return event }
         payload["id"] = id
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -267,15 +267,19 @@ final class EmbeddedBrowser {
         return true
     }
 
-    func stagePageForResponder(_ responder: NSView) -> BrowserPage? {
+    func stagePageForResponder(_ responder: NSView, pointerOnly: Bool = true) -> BrowserPage? {
         visible.compactMap { pages[$0] }.first { page in
-            guard page.stagePointer, let web = page.web else { return false }
+            guard page.stageWheel, !pointerOnly || page.stagePointer, let web = page.web else { return false }
             return responder === web || responder.isDescendant(of: web)
         }
     }
 
     func handle(_ body: [String: Any]) {
         guard let op = body["op"] as? String else { return }
+        if op == "pinLayerShortcut" {
+            host?.composerShortcut?.pinLayerEnabled = body["enabled"] as? Bool ?? false
+            return
+        }
         if op == "hide" { hide(); return }
         if op == "dispose" { closeAll(); return }
         if op == "layout" {
@@ -316,6 +320,7 @@ final class EmbeddedBrowser {
             clock += 1; page.used = clock
             page.readingMode = body["reading"] as? Bool ?? false
             page.stageWheel = body["stageWheel"] as? Bool ?? false
+            page.stageHorizontalWheel = body["stageHorizontalWheel"] as? Bool ?? false
             page.stagePointer = body["stagePointer"] as? Bool ?? false
             page.markDigits = page.stagePointer ? body["markDigits"] as? String ?? "" : ""
             page.viewportWidth = vw
@@ -432,6 +437,7 @@ final class BrowserPage: WebChrome {
     var used = 0
     var edited = false
     var readingMode = false
+    var stageHorizontalWheel = false
     var stageWheel = false
     var markDigits = "" { didSet { if oldValue != markDigits { readCommand("marks", value: markDigits) } } }
     var stagePointer = false
@@ -471,7 +477,6 @@ final class BrowserPage: WebChrome {
             }
             let view = BrowserWebView(frame: rect, configuration: config)
             view.navigationDelegate = self; view.uiDelegate = self
-            view.allowsBackForwardNavigationGestures = true
             view.shortcut = { [weak self] action in guard let self else { return }; self.owner?.emit(["id": self.id, "action": action], from: self) }
             web = view
             observations = [view.observe(\.url, options: [.new]) { [weak self] _, _ in self?.scheduleState() },
@@ -482,6 +487,7 @@ final class BrowserPage: WebChrome {
             navigate(url)
         }
         guard let web else { return }
+        web.allowsBackForwardNavigationGestures = !stageHorizontalWheel
         // Siblings expose both web areas to accessibility. Nesting one WKWebView
         // inside another renders correctly but hides the site's AX tree.
         let container = host.superview ?? host
@@ -494,7 +500,15 @@ final class BrowserPage: WebChrome {
         if clipView.superview !== container { container.addSubview(clipView); web.setAllMediaPlaybackSuspended(false, completionHandler: nil) }
         web.isHidden = !error.isEmpty
     }
-    func detach() { web?.pauseAllMediaPlayback(completionHandler: nil); web?.setAllMediaPlaybackSuspended(true, completionHandler: nil); clipView?.removeFromSuperview(); stageWheel = false; stagePointer = false }
+    func detach() {
+        if let web, let window = web.window, let responder = window.firstResponder as? NSView,
+           responder === web || responder.isDescendant(of: web), let host = owner?.host {
+            window.makeFirstResponder(host)
+        }
+        web?.pauseAllMediaPlayback(completionHandler: nil)
+        web?.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        clipView?.removeFromSuperview(); stageWheel = false; stagePointer = false
+    }
     func suspend() {
         if pendingURL == nil, let current = web?.url, BrowserPolicy.pageURL(current.absoluteString) != nil { url = current }
         detach(); timeout?.cancel(); timeout = nil; stateWork?.cancel(); stateWork = nil
@@ -533,7 +547,7 @@ final class BrowserPage: WebChrome {
         let differentDocument = w.url?.absoluteString.components(separatedBy: "#").first != url.absoluteString.components(separatedBy: "#").first
         if a.navigationType == .linkActivated,
            a.targetFrame?.isMainFrame != false, BrowserPolicy.pageURL(url.absoluteString) != nil,
-           (a.targetFrame == nil || (differentDocument && (!readingMode || BrowserPolicy.isReadingPDF(url)))), let owner {
+           (a.targetFrame == nil || differentDocument), let owner {
             decisionHandler(.cancel)
             owner.emit(["id": id, "open": url.absoluteString], from: self)
             return
@@ -556,7 +570,7 @@ final class BrowserPage: WebChrome {
         }
         timeout = task; DispatchQueue.main.asyncAfter(deadline: .now() + 45, execute: task); state()
     }
-    func webView(_ w: WKWebView, didCommit n: WKNavigation!) { pendingURL = nil; edited = false; state() }
+    override func webView(_ w: WKWebView, didCommit n: WKNavigation!) { pendingURL = nil; edited = false; state() }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) { timeout?.cancel(); timeout = nil; pendingURL = nil; error = ""; w.isHidden = false; state(); readCommand("theme", value: readingTheme); readCommand("start"); readCommand("marks", value: markDigits) }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { navigationFailed(e) }
     func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { navigationFailed(e) }

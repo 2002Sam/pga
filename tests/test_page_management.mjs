@@ -70,11 +70,17 @@ test('category tidy keeps the newest chats first and includes the exact age boun
  for (const custom of [false,true]) {
   const rules=custom?{keep:1,days:1}:null;
   const nodes=[0,1,3,4,5].map((age,i)=>({key:'chat:'+i,id:String(i),group:'A',at:now-age*day,ord:i}));
-  nodes.push({key:'chat:pm-a',group:'A'}, {key:'chat:b',group:'B'}, {file:true,key:'file:x',group:'A'});
+  const chats = [...nodes];
+  const excluded = [
+    {id:'manager',key:'chat:pm-a',group:'A'}, {id:'older-manager',managerProject:'A',key:'chat:m',group:'A'},
+    {id:'b',key:'chat:b',group:'B'}, {id:'file',file:true,key:'file:x',group:'A'},
+    {id:'memo',memo:true,group:'A'}, {id:'doc',knowledge:true,group:'A'}, {id:'pad',pad:true,group:'A'}
+  ];
+  nodes.push(...excluded);
   const closed=[];
   const c=vm.createContext({Date:{now:()=>now},ST_KEEP:5,localStorage:{getItem:()=>JSON.stringify(rules)},
-   ST:{},ST_PADX:10,stWins:()=>nodes,stArena:()=>({w:1240}),stGroupOf:w=>({id:w.group}),
-   recentItems:()=>[],stMapTime:w=>w.at,stRememberPage:()=>true,stClose:w=>closed.push(w.id),
+   ST:{},ST_MINW:300, ST_PADX:10,stWins:()=>nodes,stArena:()=>({w:1240}),stGroupOf:w=>({id:w.group}),
+   stBusy:w=>!!w.running,stMarks:()=>({}),stFindMark:()=>null,recentItems:()=>[],stMapTime:w=>w.at,stRememberPage:()=>true,stClose:w=>closed.push(w.id),
    stKidKeep(){},stRender(){},stSave(){},stContexts(){},stListItems(){},window:{},toast(){},L:z=>z});
   vm.runInContext(source.slice(source.indexOf('function stTidyRules('),source.indexOf("document.addEventListener('click'",source.indexOf('function stTidyCategory('))),c);
   c.stTidyCategory('A');
@@ -83,15 +89,70 @@ test('category tidy keeps the newest chats first and includes the exact age boun
   if (!custom) assert.equal(nodes[2].small,true);
   assert(nodes.slice(5).every(w=>w.small===undefined));
   nodes.forEach(w=>{if(w.at) w.at-=10*day;});
+  // Earlier versions could record the manager or a document alongside the chats.
+  c.ST.foldCatIds = {A:['manager','file','b']};
   closed.length=0;c.stTidyCategory('A');
   assert.deepEqual(closed,[]);
-  assert(nodes.filter(w=>w.group==='A').every(w=>w.small));
+  assert(chats.every(w=>w.small));
+  assert(excluded.every(w=>w.small===undefined));
   assert.equal(nodes.find(w=>w.group==='B').small,undefined);
   const restore=Array.from(c.ST.foldCatIds.A);
+  assert(restore.length && restore.every(id=>chats.some(w=>w.id===id)));
   c.stTidyCategory('A');
   assert.deepEqual(Array.from(c.ST.foldCatIds.A),restore);
-  assert(nodes.filter(w=>w.group==='A').every(w=>w.small));
+  assert(chats.every(w=>w.small));
+  assert(excluded.every(w=>w.small===undefined));
  }
+});
+test('tidying the whole page folds managers and applies category rules to running and marked chats across repeated clicks', () => {
+ const day = 86400000, now = Date.now();
+ const nodes = [['A',0], ['B',1], ['A',1], ['A',3], ['B',4], ['A',4], ['C',5]].map(([group, age], ord) =>
+   ({id:String(ord), key:'chat:' + ord, ord, group, at:now - age * day}));
+ nodes.push({id:'blank', ord:7, at:0}, {id:'manager', key:'chat:pm-test', group:'B'});
+ nodes[6].mini = true;
+ nodes[3].running = true;
+ const closed = [];
+ let saves = 0;
+ const c = vm.createContext({Date:{now:()=>now}, ST:{}, ST_KEEP:5, ST_MINW:300, ST_PADX:10, stArena:()=>({w:1200}),
+   localStorage:{getItem:()=>null}, stWins:()=>nodes, stGroupOf:w=>({id:w.group}), recentItems:()=>[], stBusy:w=>!!w.running,stMarks:()=>({'chat:4':{mark:'★'}}), stFindMark:()=>null,
+   stMapTime:w=>w.at, stRememberPage:()=>true, stClose:w=>{closed.push(w.id);nodes.splice(nodes.indexOf(w),1);}, stKidKeep(){}, stRender(){},
+   stSave(){saves++;}, stContexts(){}, stListItems(){}, window:{}, toast(){}, L:z=>z});
+ vm.runInContext(source.slice(source.indexOf('function stTidyRules('),source.indexOf("document.addEventListener('click'",source.indexOf('function stTidyCategory('))),c);
+ for (let click=1;click<=2;click++) {
+   c.stTidyCategory();
+   assert.deepEqual(closed,['5']);
+   assert.equal(nodes.find(w=>w.id==='4').bw,236);
+   assert.deepEqual(nodes.filter(w=>!w.small && !w.mini).map(w=>w.id),['3','4','blank']);
+   assert(nodes.find(w=>w.id==='manager').small);
+   assert(nodes.find(w=>w.id==='6').mini);
+   assert.deepEqual(Array.from(c.ST.foldAllIds),['manager']);
+   assert.equal(saves,click);
+ }
+});
+test('tidy keeps all marked chats open, even past expiry or the display limit',()=>{
+ const wins = Array.from({length:8}, (_,i)=>({type:'win', id:String(i), key:'chat:'+i, ord:i, small:true, completedAt:100-i}));
+ wins[7].screenPin = {width:450};
+ const labels = Object.fromEntries(wins.slice(2,7).map(w=>[w.key,{mark:'★'}]));
+ const c = vm.createContext({ST:{nodes:wins}, ST_MINW:300, ST_PADX:10, stWins:()=>wins, recentItems:()=>[],
+   stGroupOf:()=>({id:'A'}), stBusy:w=>!!w.running,stMarks:()=>labels, stFindMark:w=>w===wins[7] ? {digit:'1'} : null,
+   stArena:()=>({w:2560}), stKidKeep(){}, stRememberPage:()=>true});
+ vm.runInContext(source.slice(source.indexOf('function stChatHasMark('),source.indexOf("document.addEventListener('click'",source.indexOf('function stApplyCategoryTidy('))),c);
+ vm.runInContext(source.slice(source.indexOf('const ST_KEEP ='),source.indexOf('function stMapSelection')),c);
+ const closed = [];
+ c.stClose=w=>closed.push(w.id);
+ const tidy=cutoff=>c.stApplyCategoryTidy('A',wins,new Map(),2,cutoff);
+ assert.equal(tidy(101).opened,6);
+ assert.ok(wins.slice(2).every(w=>w.bw===508 && w.kw===508));
+ assert.equal(wins[7].screenPin.resizedWidth,508);
+ assert.deepEqual(closed,['0','1']);
+ assert.deepEqual(wins.filter(w=>!w.small).map(w=>w.ord),[0,1,2,3,4,5]);
+ assert.equal(c.stFoldPick().folded.size,0);
+ for (const key of Object.keys(labels)) delete labels[key];
+ assert.equal(tidy(0).opened,1);
+ assert.deepEqual(wins.filter(w=>!w.small).map(w=>w.id),['7']);
+ c.stFindMark=()=>null;
+ assert.equal(tidy(0).opened,2);
+ assert.deepEqual(wins.filter(w=>!w.small).map(w=>w.id),['0','1']);
 });
 test('fold picks nothing by default, managers included',()=>{
  const nodes=Array.from({length:5},(_,i)=>({id:String(i),key:String(i),type:'win',completedAt:i+1}));

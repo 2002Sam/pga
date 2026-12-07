@@ -84,7 +84,7 @@ function renderHome() {
   const names = new Map(D.trees.map((t) => [t.id, t.text])), TY = { aim: ["抱负知识", "Motivation"], branch: ["思路", "Line of thought"] };
   const rows = K.filter((k) => !["user", "world"].includes(k.system));
   $("#homeBody").innerHTML = `<h1>${L("模型与知识库", "Models and library")}</h1>
-    <div class="intro">${L("左边每一条是一个项目：日常对话、你的对话树、每个抱负的思考树。点一条进去。下面是每一棵树每一轮都会读到的两个模型，和从树上沉淀出来的知识。", "Each bar on the left is one project: everyday chats, your conversation tree, each motivation's thought tree. Click one to open it. Below are the two models every tree reads each round, and the knowledge distilled from the trees.")}</div>
+    <div class="intro">${L("左边每一条是一个项目：默认对话、你的对话树、每个抱负的思考树。点一条进去。下面是每一棵树每一轮都会读到的两个模型，和从树上沉淀出来的知识。", "Each bar on the left is one project: everyday chats, your conversation tree, each motivation's thought tree. Click one to open it. Below are the two models every tree reads each round, and the knowledge distilled from the trees.")}</div>
     <div class="models">
       <div class="card click world" data-doc="${world?.id || ""}">${world ? `<div class="mh"><span class="t">${L("世界模型", "World model")}</span><span class="s">${world.compiled_at ? ago(world.compiled_at) : L("还没有整理", "not compiled yet")}</span></div>
         <div class="g">${esc(world.gist || "")}</div>${world.brief ? `<div class="b">${esc(world.brief)}</div>` : ""}` : ""}</div>

@@ -93,3 +93,33 @@ test('scroll sync binary-searches 256 ordered turns, preserves selection, and re
  anchors[254]={getBoundingClientRect:()=>({top:25401})};wrap.getBoundingClientRect=()=>({top:25320});
  ctx.syncMap();frame();assert.equal(selected.at(-1),replacement[253]);
 });
+
+test('expanded branch tree reuses its turn index and measures only the search path', () => {
+  let reads = 0, scans = 0, collapsed = false, selected;
+  const buttons = Array.from({length:1024}, (_, i) => ({
+    dataset:{mgo:String(i)}, offsetTop:i*22,
+    classList:{contains:()=>false, add(){ selected = i; }}
+  }));
+  const tree = {getClientRects:()=>collapsed ? [] : [{}], querySelectorAll(){ scans++; return buttons; }};
+  const box = {querySelector:s=>s==='.cbin' ? tree : null, querySelectorAll:()=>[]};
+  const wrap = {scrollTop:92000, clientHeight:600, scrollHeight:102400, getBoundingClientRect:()=>({top:0})};
+  const ctx = vm.createContext({
+    $:s=>s==='#cdlg' ? wrap : box,
+    document:{getElementById:id=>({getBoundingClientRect(){ reads++; return {top:Number(id)*100-wrap.scrollTop}; }})}
+  });
+  const branch = src.indexOf('function syncBranch(');
+  vm.runInContext(src.slice(src.indexOf('function turnMarkAt('),src.indexOf('function syncMap()')),ctx);
+  vm.runInContext(src.slice(branch,src.indexOf('document.addEventListener("scroll"',branch)),ctx);
+
+  ctx.syncBranch();
+  assert.equal(selected,920);
+  assert.ok(reads<=11);
+  wrap.scrollTop=wrap.scrollHeight-wrap.clientHeight; reads=0;
+  ctx.syncBranch();
+  assert.equal(selected,1023);
+  assert.equal(reads,0);
+  assert.equal(scans,1);
+  collapsed=true; wrap.scrollTop=0;
+  ctx.syncBranch();
+  assert.equal(reads,0);
+});

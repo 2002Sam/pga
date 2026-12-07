@@ -602,7 +602,7 @@ function renderChat() {
   const cc = (S.allChats || []).find((x) => x.key === S.chat);
   const taskTitle = executionFeedOf(S.chat) ? turns.find(t => t.role === 'user')?.text?.slice(0, 60) : '';
   const chatHeading = isQaFeed(S.chat) ? L("对话总集", "Conversations") : (cc?.title || S.chatTitles?.[S.chat] || S.chatCtx?.[S.chat]?.title || taskTitle || (S.chat ? L("新对话", "New chat") : L("和 agent 随便聊", "Talk to an agent")));
-  $("#chead").innerHTML = `<span class="kind">${L("日常对话", "Everyday chat")}</span><h1>${esc(chatHeading)}</h1>${window === window.top && S.chat?.startsWith('chat:') ? `<button id="chatProject" title="Ctrl/⌘ + Shift + L">${L('指派分类','Assign category')}</button>` : ''}
+  $("#chead").innerHTML = `<span class="kind">${L("对话", "Chat")}</span><h1>${esc(chatHeading)}</h1>${window === window.top && S.chat?.startsWith('chat:') ? `<button id="chatProject" title="Ctrl/⌘ + Shift + L">${L('指派分类','Assign category')}</button>` : ''}
 `;
   $("#chead").innerHTML += headActs();
   const notes = turns;

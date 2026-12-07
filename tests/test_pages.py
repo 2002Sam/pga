@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -35,3 +37,32 @@ def test_a_page_is_kept_listed_changed_and_deleted(tmp_path, monkeypatch):
         pages.put(uid, "../x", "bad")
     with pytest.raises(pages.PageError):
         pages.put(uid, "p3", "   ")
+
+
+def test_autosaves_preserve_device_page_rename(tmp_path, monkeypatch):
+    monkeypatch.setattr(pages, "PAGES_DIR", tmp_path)
+    owner = uuid.uuid4()
+    created = pages.put(owner, "stage", "页面")["created_at"]
+    writers = Barrier(8)
+    def write(index):
+        writers.wait()
+        if index == 0:
+            return pages.put(owner, "stage", name="Mac")
+        return pages.put(owner, "stage", snap={"nodes": [{"id": str(index)}]})
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(write, range(8)))
+    saved = pages.get(owner, "stage")
+    assert saved["name"] == "Mac" and saved["created_at"] == created
+    assert len(saved["snap"]["nodes"]) == 1
+
+
+def test_autosave_does_not_replace_unreadable_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(pages, "PAGES_DIR", tmp_path)
+    owner = uuid.uuid4()
+    pages.put(owner, "stage", "Mac")
+    path = tmp_path / str(owner) / "stage.json"
+    path.write_text("{")
+    with pytest.raises(pages.PageError):
+        pages.put(owner, "stage", snap={"nodes": []})
+    assert path.read_text() == "{"

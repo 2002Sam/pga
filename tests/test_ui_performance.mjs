@@ -40,12 +40,14 @@ test('30-window map sorts history once per draw and retains DOM when unchanged',
  const nodes=Array.from({length:30},(_,i)=>({id:String(i),key:'chat:'+i,type:'win'}));
  const c=vm.createContext({ST:{nodes,mapExpanded:new Set(['']),pos:new Map(nodes.map((w,i)=>[w.id,{x:i*600,w:580}]))},S:{view:'stage'},window:{},ST_MAPFOLD:16,ST_GAP:18,ST_WW:660,$:id=>els[id],L:a=>a,esc:String,stWins:()=>nodes,stStat:()=>new Map(),stGroupOf:w=>({id:'g'+Math.floor(Number(w.id)/5),name:'Group',c:'#888'}),stDraft:()=>'',stMapBand:()=>({top:0,height:1}),stPanelTools(){},stMapLayout(){},stMapPositionApply(){},stFoldedAll:()=>false,stMapView(){},recentItems:()=>{reads++;return nodes.map(w=>({item:w.key,title:'Title '+w.id}))}});
  const src=read('app-stage.js');
- vm.runInContext(src.slice(src.indexOf('const ST_KEEP ='),src.indexOf('// Use the full page as the reference')),c);
+ vm.runInContext(src.slice(src.indexOf('function stGroupHidden('), src.indexOf('function stGroupToggle(')), c);
+  vm.runInContext(src.slice(src.indexOf('const ST_KEEP ='),src.indexOf('// Use the full page as the reference')),c);
  vm.runInContext(src.slice(src.indexOf('function stTalkOrder('),src.indexOf('const stLastAsk =')),c);
- vm.runInContext(src.slice(src.indexOf('function stMapBackgroundRuns('),src.indexOf('// Use the same vertical projection')),c);
- c.stMap();assert.equal(reads,1);assert.equal(writes,1);assert(html.includes('Title 29'));
+ vm.runInContext(src.slice(src.indexOf('function stMapRunningTasks('),src.indexOf('// Use the same vertical projection')),c);
+ c.stMap();assert.equal(reads,1);assert.equal(writes,1);assert(html.includes('Title 0') && html.includes('Title 29'));
  c.stMap();assert.equal(reads,2);assert.equal(writes,1);
  c.ST.focus='1';c.stMap();assert.equal(writes,2);
+ c.ST.mapMode='time';c.stMap();assert(html.includes('Title 29'));
 });
 test('reading checkpoint finds the same anchor in 4096 messages with at most 14 measurements',()=>{
  let measures=0;const topIndex=3500,off=25;
@@ -112,4 +114,71 @@ test('stale prompt lookup cannot reopen suggestions after typing or starting IME
  const box={value:'/test',selectionStart:5,isConnected:true};
  const pending=c.suggest(box);box.value='normal';box.selectionStart=6;await c.suggest(box);resolve([]);await pending;assert.equal(draws,0);
  box.value='/test';box.selectionStart=5;const second=c.suggest(box);box._pgaComposing=true;await c.suggest(box);resolve([]);await second;assert.equal(draws,0);assert(closed>0);
+});
+
+test('a feed with twenty concurrent tasks repaints only changed cards and removes finished tasks',()=>{
+ const source=read('app-chats.js'), painted=[], children=[];
+ let clocks=0;
+ const list={children,dataset:{feed:'f'},append:item=>children.push(item)};
+ const c=vm.createContext({
+   document:{getElementById:id=>id==='execMessages'?list:null,createElement:()=>({
+     dataset:{},lastElementChild:{querySelector:()=>null},remove(){children.splice(children.indexOf(this),1);}
+   })},
+   S:{},esc:String,executionChatButton:()=>'',executionWorkers:(_key,rows)=>rows,
+   liveContentVersion:r=>r.revision,paintWorkEta:()=>clocks++,
+   paintLiveCard:(state,_id,box)=>{state.box=box;painted.push(state.run.id);}
+ });
+ vm.runInContext(source.slice(source.indexOf('function paintExecutionMessages('),source.indexOf('function qaComposer(')),c);
+ const rows=Array.from({length:20},(_,i)=>({id:String(i),revision:1,tags:{}}));
+ c.paintExecutionMessages('f',rows);
+ assert.equal(painted.length,20);
+ painted.length=0;rows[2].revision++;rows.pop();
+ c.paintExecutionMessages('f',rows);
+ assert.deepEqual(painted,['2']);assert.equal(clocks,18);assert.equal(children.length,19);
+});
+
+test('six folded activity panels skip historical renders and live text parsing',()=>{
+ const source=read('app-activity.js');
+ let visits=0;
+ const box={closest:()=>({open:false}),querySelector(){throw Error('folded content scanned')}};
+ const S={view:'chats',sending:true,get chatTurns(){throw Error('folded history scanned')}};
+ const c=vm.createContext({S,document:{hidden:false},$:()=>{visits++;return box}});
+ vm.runInContext(source.slice(source.indexOf('function activityLiveHtml('),source.indexOf('document.addEventListener("toggle"')),c);
+ for(let i=0;i<6;i++){c.renderActivity();c.refreshActivityLive();}
+ assert.equal(visits,12);
+});
+
+test('automatic snapshots wait through continuous typing and explicit saves still flush',async()=>{
+ const source=read('app-pages.js'), timers=new Map();
+ let now=10000, id=0, captures=0;
+ const c=vm.createContext({S:{},PG:{cur:'page',ready:true},Date:{now:()=>now},liveInputDelay:()=>Math.max(0,c.pgaTypingUntil-now),
+   pgSnap:()=>({number:++captures}),pgLocalSave(){},pgPut:async()=>{},pgBtn(){},
+   setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:key=>timers.delete(key)});
+ vm.runInContext(source.slice(source.indexOf('async function pgSaveCur('),source.indexOf('const _stSavePG')),c);
+ for(let i=0;i<5;i++){
+   c.pgaTypingUntil=now+220;
+   await c.pgSaveCur();
+   assert.equal(captures,0);
+   now+=650;
+ }
+ c.pgaTypingUntil=now+220;await c.pgSaveCur();assert.equal(captures,0);
+ await c.pgSaveCur(true);assert.equal(captures,1);
+ await c.pgSaveCur();assert.equal(timers.size,1);
+ now+=701;await [...timers.values()][0]();assert.equal(captures,2);
+});
+
+test('manager IME candidates keep other frames idle until commit, blur or document removal',()=>{
+ const source=read('app-compose.js'), live=read('app-live.js'), handlers={}, host={document:{}};
+ let now=10000;
+ const c=vm.createContext({top:host,Date:{now:()=>now},document:{addEventListener:(type,fn)=>handlers[type]=fn},window:{addEventListener(){}}});
+ vm.runInContext(live.slice(live.indexOf('function liveInputHost('),live.indexOf('function composerBusy(')),c);
+ vm.runInContext(source.slice(source.indexOf('function markComposerInput('),source.indexOf('// IME owns')),c);
+ const draft={id:'pdDraft',matches:()=>true,isConnected:true,ownerDocument:c.document};
+ c.document.activeElement=draft;
+ const fire=type=>handlers[type]({type,target:draft});
+ fire('beforeinput');assert.ok(c.liveInputDelay()>0);
+ fire('compositionstart');now+=5000;assert.ok(c.liveInputDelay()>0);
+ fire('compositionend');now+=500;assert.equal(c.liveInputDelay(),0);
+ fire('compositionstart');fire('focusout');now+=500;assert.equal(c.liveInputDelay(),0);
+ fire('compositionstart');draft.isConnected=false;now+=500;assert.equal(c.liveInputDelay(),0);
 });

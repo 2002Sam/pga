@@ -48,7 +48,7 @@ function readingPDFParallelLayout(r) {
       }
       readingRetry(r);
     });
-    r.translateButton.after(r.pdfProgress,r.pdfRetry);
+    r.openOriginalButton.after(r.pdfProgress,r.pdfRetry);
   }
   r.pdfViewSelect.hidden=!r.translationOn;
   r.pdfProgress.hidden=!r.translationOn;

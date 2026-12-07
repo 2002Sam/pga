@@ -27,6 +27,15 @@ import Foundation
             stageWheel: true))!
         assert(mouse.0 == 0 && mouse.1 == -32)
 
+        func horizontal(_ x: Double, _ y: Double, enabled: Bool = true) -> Double? {
+            values(BrowserWheelBridge.payload(deltaX: x, deltaY: y, precise: true,
+                shiftKey: false, rightButton: false, controlKey: false, metaKey: false,
+                stageWheel: true, horizontalPan: enabled))?.0
+        }
+        assert(horizontal(8, 1) == -8 && horizontal(-4, 1) == 4)
+        assert(horizontal(1, 8) == nil && horizontal(8, 8) == nil)
+        assert(horizontal(8, 1, enabled: false) == nil)
+
         // Ordinary wheel, zoom gestures, and non-stage overlays remain untouched.
         assert(BrowserWheelBridge.payload(deltaX: 0, deltaY: 2, precise: true,
             shiftKey: false, rightButton: false, controlKey: false, metaKey: false,

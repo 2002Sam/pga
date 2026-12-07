@@ -396,6 +396,7 @@ class AgentRouter:
         for the task's kind, like a router's fallback chain (LiteLLM's `fallbacks`, OpenRouter's `models` list)."""
         from pga.agents.options import options as agent_options
         from pga import project_context, qa_pool
+        composer_effort = effort or ""
         startup_deadline = time.monotonic() + 30.0
         target = re.fullmatch(r"chat:device-([0-9a-f]{32})-codex", conversation or "")
         remote = None
@@ -723,6 +724,7 @@ class AgentRouter:
         res = PoolResult(bool(used), result_text, "ask", "single",
                          {"agent": used, "category": cat, "why": why, "files": files, "tried": order,
                           "model": steps[-1].result.model if used else None, "effort": recorded_effort,
+                          **({"composer_effort": composer_effort} if ordinary_chat else {}),
                           **({"requested_model": model} if model else {}), **({"requested_effort": recorded_requested} if recorded_requested else {}),
                           "images": len(pics) if steps else 0, "attachments": attached,
                           "dispatch_reports": dispatch_reports, "manager_task_id": manager_task_id,

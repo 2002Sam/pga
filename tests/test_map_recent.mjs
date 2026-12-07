@@ -30,13 +30,17 @@ test('a fully folded category has no map slots',()=>{
  assert.equal(c.stMapSelection(nodes,new Map()).collapsed.has('A'),false);
 });
 test('collapsed category can reopen after refresh without an in-memory fold list',()=>{
- const nodes=[{id:'a',group:'A',small:true},{id:'b',group:'A',small:true},{id:'c',group:'B',small:true}];
- let opened;
- const c=vm.createContext({ST:{nodes},stWins:()=>nodes,stGroupOf:w=>({id:w.group}),stFoldCat:id=>opened=id});
+ const nodes=[{id:'a',group:'A',small:true},{id:'b',group:'A',small:true},{id:'c',group:'B',small:false}];
+ const c=vm.createContext({ST:{nodes},stWins:()=>nodes,stGroupOf:w=>({id:w.group})});
  vm.runInContext(src.slice(src.indexOf('function stMapOpenCategory('),src.indexOf('// Use the full page as the reference')),c);
- c.stMapOpenCategory('A');assert.equal(opened,'A');
- assert.deepEqual(Array.from(c.ST.foldCatIds.A),['a','b']);assert.equal(c.ST.foldCatIds.B,undefined);
- c.ST.foldCatIds.A=['b'];c.stMapOpenCategory('A');assert.deepEqual(Array.from(c.ST.foldCatIds.A),['b']);
+ c.stMapOpenCategory('A');
+ assert.equal(c.ST.activeCat,'A');
+ assert.equal(!!nodes[0].small,false);assert.equal(!!nodes[1].small,false);
+ assert.equal(nodes[2].small,true,'other categories fold when switching to A');
+ assert.deepEqual(Array.from(c.ST.foldCatIds.B),['c']);
+ nodes[0].small=true;nodes[1].small=true;c.ST.foldCatIds.A=['b'];
+ c.stMapOpenCategory('A');
+ assert.equal(nodes[0].small,true);assert.equal(!!nodes[1].small,false);
 });
 test('categories rank by latest exchange including hidden chats, not by opening time', () => {
  const nodes=[{id:'a1',key:'a1',type:'win',openedAt:9999999999999},

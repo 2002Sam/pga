@@ -51,6 +51,39 @@ def test_settings_per_conversation_and_default(session_factory, policy, provider
         assert c.put(f"/v1/users/{user.id}/access", json={"key": "chat:d", "access": "write"}).json()["access"] == "auto"   # the old middle level
 
 
+def test_worker_folder_round_trip_and_execution(session_factory, policy, provider, backend, user, monkeypatch, tmp_path):
+    """Choosing a folder in a task window must reach the agent, not its feed's empty folder."""
+    from pga.qa_pool import worker_prefix
+
+    feed = 'chat:summary-750d48b4a163f5edc7ea-execute'
+    worker = worker_prefix(feed) + 'a' * 32
+    sibling = worker_prefix(feed) + 'b' * 32
+    seen = []
+    monkeypatch.setattr(AgentRouter, 'ask', lambda self, u, text, **kw: seen.append(kw) or {'ok': True, 'text': 'ok'})
+    app = create_app(session_factory=session_factory,
+                     runtime_factory=lambda s: Runtime(s, policy=policy, provider=provider, translation_backend=backend))
+    with TestClient(app) as c:
+        base = f'/v1/users/{user.id}'
+        assert c.put(base + '/access', json={'key': feed, 'access': 'full'}).status_code == 200
+        assert c.get(base + '/access', params={'key': worker}).json()['current']['access'] == 'full'
+        selected = {'access': 'auto', 'folder': str(tmp_path), 'mcp': True}
+        assert c.put(base + '/access', json={'key': worker, **selected}).json() == selected
+        assert c.get(base + '/access', params={'key': worker}).json()['current'] == {**selected, 'resolved_folder': str(tmp_path)}
+        # A later send/reload, with no settings in the request, must use the saved task settings.
+        assert c.post(base + '/agents/ask', json={'conversation': worker, 'text': 'continue'}).status_code == 200
+        assert {k: seen[-1][k] for k in selected} == selected
+        # Message-level changes are also local to this task.
+        assert c.post(base + '/agents/ask', json={'conversation': worker, 'text': 'continue', **selected}).status_code == 200
+        for key in (feed, sibling):
+            current = c.get(base + '/access', params={'key': key}).json()['current']
+            assert current['folder'] == '' and current['access'] == 'full' and current['mcp'] is False
+        # Explicitly clearing a worker's folder must override a nonempty feed default.
+        c.put(base + '/access', json={'key': feed, 'access': 'full', 'folder': str(tmp_path)})
+        c.put(base + '/access', json={'key': worker, 'access': 'auto', 'folder': ''})
+        assert c.get(base + '/access', params={'key': worker}).json()['current']['folder'] == ''
+        assert c.get(base + '/access', params={'key': sibling}).json()['current']['folder'] == str(tmp_path)
+
+
 def test_background_work_leaves_claude_for_you_and_usage_splits(session_factory, policy, provider, backend, user, session, monkeypatch, tmp_path):
     import json
     from datetime import datetime, timezone

@@ -59,12 +59,14 @@ def test_settings_revision_limits_and_late_resource(rt, user, session):
 
 
 def test_api_and_resumed_agent_tail(session_factory, session, user, policy, provider, backend, monkeypatch):
-    seed(session, user, 'chat:self', 'PGA', '自己的缓存')
+    projectsort.assign(user, 'chat:self', 'PGA')
     seed(session, user, 'chat:other', 'PGA', '共享缓存决策')
     session.commit()
     captured = []
     def ask(self, u, text, **kw):
         captured.append(kw)
+        seed(self.rt.session, u, kw['conversation'], 'PGA', 'done')
+        self.rt.session.commit()
         return {'ok': True, 'text': 'done'}
     monkeypatch.setattr(AgentRouter, 'ask', ask)
     app = create_app(session_factory=session_factory, runtime_factory=lambda s: Runtime(s, policy=policy, provider=provider, translation_backend=backend))
@@ -81,7 +83,11 @@ def test_api_and_resumed_agent_tail(session_factory, session, user, policy, prov
         assert response.status_code == 200, response.text
         assert response.json()['project_context']['project'] == 'PGA'
         assert '共享缓存决策' in captured[0]['tail'] and '使用中文' in captured[0]['tail']
-        assert '自己的缓存' not in captured[0]['tail']
+        monkeypatch.setattr(P, 'build', lambda *a, **kw: pytest.fail('continued chat rebuilt category snapshot'))
+        follow = c.post(base + '/agents/ask', json={'conversation': 'chat:self', 'text': '继续', 'agent': 'codex'})
+        assert follow.status_code == 200, follow.text
+        assert 'project_context' not in follow.json()
+        assert 'Shared project context snapshot' not in (captured[-1]['tail'] or '')
 
 
 def test_imported_alias_and_escaped_answer(rt, user, session):
@@ -98,6 +104,27 @@ def test_imported_alias_and_escaped_answer(rt, user, session):
     hits = P.search(rt, user, 'PGA', '缓存')
     assert {h['kind'] for h in hits} == {'conversation', 'import'}
     assert any(h['key'] == 'c:' + str(imported.id) for h in hits)
+
+
+def test_open_missing_stage_category(session_factory, session, user, policy, provider, backend):
+    state = projectsort.state(user)
+    state["list"] = ["论文思考"]
+    state["of"] = {"chat:existing": "PGA"}
+    projectsort.save(user, state)
+    session.commit()
+    app = create_app(session_factory=session_factory, runtime_factory=lambda s: Runtime(s, policy=policy, provider=provider, translation_backend=backend))
+    base = f"/v1/users/{user.id}"
+    body = {"project": "PGA", "manager_only": True, "create_category": True}
+    with TestClient(app) as client:
+        first = client.post(base + "/project-map", json=body)
+        assert first.status_code == 200, first.text
+        assert client.post(base + "/project-map", json=body).json() == first.json()
+        catalog = client.get(base + "/conversation-projects").json()
+        assert catalog["names"].count("PGA") == 1
+        assert catalog["of"]["chat:existing"] == "PGA"
+        assert client.get(base + "/project-context", params={"project": "PGA"}).status_code == 200
+    session.refresh(user)
+    assert projectsort.state(user)["mine"].count("PGA") == 1
 
 
 def test_category_map_and_manager(session_factory, session, user, policy, provider, backend, monkeypatch):
@@ -155,7 +182,7 @@ def test_category_map_and_manager(session_factory, session, user, policy, provid
         assert response.status_code == 200, response.text
         assert workers[0]['scope'] == 'PGA'
         from pga.qa_pool import summary_of
-        assert summary_of(workers[0]['conversation']) == m['defaults']['qa']['key']
+        assert summary_of(workers[0]['conversation']) == m['defaults']['all']['key']
         workers[0]['_execution_slot'][1]()
         tail = captured[0]['tail']
         assert '(#pga-open=chat:root)' in tail and '缓存总设计' in tail and '<category_map>' in tail

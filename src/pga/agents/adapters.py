@@ -70,6 +70,8 @@ COMMON_CLI_DIRS = (
     "/usr/local/bin",
     "~/.local/bin",
     "~/.npm-global/bin",
+    "~/.local/share/pga-tools/node/bin",
+    "~/.local/share/pga-tools/npm/bin",
 )
 
 
@@ -487,6 +489,17 @@ class CodexLocal(CLIAdapter):
                 srv = links.CodexServer.get(self, full=task.permissions in (AUTO, FULL), workspace_peer=peer)
                 with srv.active_turn():
                     return srv.turn(self, task)
+            except links.RpcRejected as exc:
+                method, _, reason = str(exc).partition(": ")
+                if method in ("environment/add", "environment/info") and "exec-server transport closed" in reason:
+                    message = ("远端执行器在工作区握手时断开。请在目标机检查对发起设备的执行授权，"
+                               "以及 PGA 服务用户能否启动 codex exec-server。")
+                elif method in ("environment/add", "environment/info", "initialize", "config/read",
+                                "thread/start", "thread/resume", "turn/start"):
+                    message = f"Codex 拒绝了设备工作区请求（{method}）。请核对两端工作区 CLI 版本。"
+                else:
+                    message = "Codex 拒绝了设备工作区请求。请检查目标设备执行器。"
+                return AgentResult(ok=False, status="FAILED", error=message)
             except (links.LinkDown, OSError, ValueError) as exc:
                 # A device-bound turn must never enter the local CLI retry path.
                 return AgentResult(ok=False, status="FAILED", error=f"设备工作区连接失败（{type(exc).__name__}）。请检查两端 PGA 和 Codex 版本、iroh 连通性及目标设备的执行授权。")

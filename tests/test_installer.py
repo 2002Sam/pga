@@ -137,11 +137,15 @@ def test_concurrent_install_is_rejected(installer):
 
 
 def test_launcher_handles_shell_characters_in_checkout_path(installer, monkeypatch):
+    monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
     monkeypatch.setattr(installer, "PYTHON", Path(sys.executable))
     scripts = installer.ROOT / "scripts"
     scripts.mkdir()
     (scripts / "run.py").write_text("import json, os; print(json.dumps(os.getcwd()))\n")
     installer.write_launcher()
+    launcher = (installer.STATE / "run").read_text()
+    assert str(Path.home() / ".local/share/pga-tools/node/bin") in launcher
+    assert str(Path.home() / ".local/share/pga-tools/npm/bin") in launcher
     result = subprocess.run([str(installer.STATE / "run")], capture_output=True, text=True, check=True)
     assert json.loads(result.stdout) == str(installer.ROOT)
 
@@ -193,6 +197,15 @@ def test_seeded_agents_are_valid_and_user_edits_survive(installer, monkeypatch):
     before = path.read_bytes()
     installer.initialize_agents()
     assert path.read_bytes() == before
+
+
+def test_wsl_seed_skips_windows_agent_paths(installer, monkeypatch):
+    monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(installer.shutil, "which", lambda command: f"/mnt/c/Users/Sam/AppData/Local/{command}.exe")
+    installer.initialize_agents()
+    config = yaml.safe_load((installer.ROOT / "agents.yaml").read_text())
+    for agent in ("codex", "chatgpt", "claude", "workbuddy", "gemini"):
+        assert not config["agents"][agent].get("command", "").startswith("/mnt/")
 
 
 def test_migration_failure_never_registers_service(installer, monkeypatch):

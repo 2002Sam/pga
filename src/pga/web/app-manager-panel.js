@@ -51,7 +51,7 @@ function pmPanelProject(catalog, key) {
   if (assigned) return assigned;
   const chat = (typeof recentItems === 'function' ? recentItems() : []).find(x =>
     (typeof pjCanonical === 'function' ? pjCanonical(x.item) : x.item) === canonical);
-  return typeof pjName === 'function' ? pjName(chat) : chat?.project || '日常对话';
+  return typeof pjName === 'function' ? pjName(chat) : chat?.project || '默认';
 }
 async function pmPanelLoad() {
   const key = pmPanelKey(), uid = S.uid, identity = uid + ':' + key;

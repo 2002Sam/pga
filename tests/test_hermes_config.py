@@ -23,6 +23,7 @@ def test_cli_session_choice_overrides_defaults_without_changing_them():
     assert cmd[cmd.index("--in") + 1] == task.workspace
     assert cfg == {"model": "old", "provider": "openai-codex", "effort": "low"}
     assert "--yolo" not in cmd
+    assert "--run-budget" not in cmd
 
 
 @pytest.mark.parametrize("cfg,meta,expected", [

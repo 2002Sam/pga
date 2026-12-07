@@ -12,7 +12,7 @@ function setup(){
  const frame=left=>({isConnected:true,attrs:{},events:new Set(),contentDocument:{URL:'about:blank',querySelector:()=>null},contentWindow:{getSelection:()=>({isCollapsed:true})},getBoundingClientRect:()=>({left,right:left+600,top:40,bottom:700,width:600,height:660}),setAttribute(k,v){this.attrs[k]=v;},hasAttribute(k){return k in this.attrs;},removeAttribute(k){delete this.attrs[k];},get src(){return this.attrs.src;},set src(v){this.attrs.src=v;},addEventListener(k,f){this.events.add(f);},removeEventListener(k,f){this.events.delete(f);}});
  const add=(id,left,loading=false)=>{
    const f=frame(left),label={},button={},box=loading?{dataset:{},hidden:true,querySelector:s=>s==='button'?button:label}:null;
-   const n={id,type:'win',key:'chat:'+id,el:{isConnected:true,querySelector:s=>s==='iframe'?f:s==='.stloading'?box:null}};
+   const n={id,type:'win',key:'chat:'+id,el:{isConnected:true,classList:{toggle(){}},querySelector:s=>s==='iframe'?f:s==='.stloading'?box:null}};
    c.ST.nodes.push(n);c.stFrame(n,n.el);return {f,n,box,label,button};
  };
  const flush=()=>{const jobs=[...timers.values()];timers.clear();jobs.forEach(f=>f());};
@@ -45,7 +45,7 @@ test('a page in view waits until the wheel glide has been still for a moment',()
 test('removed frames are discarded and replacing a deferred chat uses its latest URL',()=>{
  const {c,add,flush}=setup();const dead=add('dead',3000),changed=add('changed',620);
  dead.f.isConnected=false;changed.n.key='chat:new-key';c.stFrame(changed.n,changed.n.el);
- assert.equal(changed.f.events.size,1);flush();
+ assert.equal(changed.f.events.size,0);flush();assert.equal(changed.f.events.size,1);
  assert.match(changed.f.src,/chat%3Anew-key/);assert.equal(dead.f.src,undefined);assert.equal(c.stFrame.pending.size,0);
 });
 test('loaded frames can navigate immediately and load handlers use current restored state',()=>{
@@ -134,6 +134,26 @@ test('recently seen pages stay warm, capped at twelve offscreen documents and ex
  assert(pages.slice(0,12).every(x=>x.f.hasAttribute('src')),'most recently seen twelve remain');
  clock.now+=301000;flush();assert.equal(pages.filter(x=>x.f.hasAttribute('src')).length,0);
 });
+test('idle documents use a smaller working set on constrained devices and crowded canvases',()=>{
+ for(const [hints,count,limit] of [[{deviceMemory:4},8,2],[{hardwareConcurrency:2},8,2],[{},24,4]]) {
+   const {c,add,flush,clock}=setup();c.window.navigator=hints;add('first',0);
+   const pages=Array.from({length:count},(_,i)=>{
+     const x=add('warm-'+i,5000+i*700);x.f.src='/loaded/'+i;x.f._pgaSeenAt=clock.now-i*100;return x;
+   });
+   pages.at(-1).f.contentWindow.S={chatPages:{[pages.at(-1).n.key]:{expanded:true}}};
+   flush();
+   assert.equal(pages.filter(x=>x.f.hasAttribute('src')).length,limit+1);
+   assert(pages.slice(0,limit).every(x=>x.f.hasAttribute('src')));
+   assert(pages.at(-1).f.hasAttribute('src'),'expanded history is still available');
+   assert(pages.slice(limit,-1).every(x=>x.n._stageSuspended && x.n.prog.msg===2));
+ }
+});
+test('low memory defers speculative loads, while restoring saved drafts and loading on navigation',()=>{
+ const {c,add,flush,rect}=setup();c.window.navigator={deviceMemory:2};
+ add('first',0);const near=add('near',1300),draft=add('draft',5000);
+ draft.n.prog={draft:'saved'};flush();assert(draft.f.src);assert(!near.f.src);
+ rect.left=1000;rect.right=2000;c.stScheduleFrameLoads();flush();assert(near.f.src);
+});
 test('reading a page for several minutes still keeps it warm when leaving it',()=>{
  const {c,add,flush,clock,rect}=setup();const x=add('first',0);c.stScheduleFrameLoads();flush();
  clock.now+=300000;rect.left=5000;rect.right=6000;c.ST.focus='elsewhere';
@@ -218,4 +238,20 @@ test('data awaiting a deferred paint does not prematurely dismiss the loading UI
  f.contentWindow.S={booted:true,chat:n.key,chatTurns:{[n.key]:[]},stageChatRenderPending:{}};
  c.stFrameWatch(f);assert.equal(box.hidden,false);assert.equal(box.dataset.phase,'paint');
  f.contentWindow.S.stageChatRenderPending=null;c.stFrameWatch(f);assert.equal(box.hidden,true);
+});
+
+test('distant remote observers can resume from the server while request owners and queued sends stay resident',()=>{
+ const {c,add,flush}=setup();add('first',0);
+ const observer=add('observer',5000), owner=add('owner',6000), queued=add('queued',7000);
+ for(const x of [observer,owner,queued]) {
+   x.f.src='/loaded/'+x.n.id;
+   x.f.contentWindow.S={sending:true,remoteRun:x.n.key};
+ }
+ owner.f.contentWindow.S.live={release(){}};
+ queued.f.contentWindow.S.followups={[queued.n.key]:[{text:'follow-up'}]};
+ c.stBusy=()=>true;
+ flush();
+ assert.equal(observer.n._stageSuspended,true);
+ assert.ok(owner.f.src);
+ assert.ok(queued.f.src);
 });

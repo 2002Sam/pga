@@ -6,7 +6,8 @@ import vm from 'node:vm';
 const src = fs.readFileSync(new URL('../src/pga/web/app-stage-files.js', import.meta.url), 'utf8');
 function harness() {
   const right = [], middle = [], shifts = [], edges = [], boundaries = [];
-  const host = {}, c = vm.createContext({window:host,
+  const host = {}, hostDocument = {defaultView:host}, c = vm.createContext({window:host, document:hostDocument,
+    stPageClickBind(){},
     stRightPanBind:(doc, frame) => right.push({doc, frame}),
     stMiddlePanBind:(doc, frame) => middle.push({doc, frame}),
     stShiftWheel:e => { shifts.push(e); return !!e.shiftKey; },
@@ -18,7 +19,7 @@ function harness() {
     addEventListener(type,fn,opts){(this.listeners[type]||=[]).push({fn,opts});},
     querySelectorAll(){return this.frames;}});
   const frame = (document=doc(), owner=host, top=100, left=20) => ({contentDocument:document,
-    ownerDocument:{defaultView:owner}, listeners:{}, getBoundingClientRect:()=>({top,left}),
+    ownerDocument:owner===host ? hostDocument : {defaultView:owner}, listeners:{}, getBoundingClientRect:()=>({top,left}),
     addEventListener(type,fn){(this.listeners[type]||=[]).push(fn);}});
   const wheel = (document, values={}) => {
     const e={deltaX:0,deltaY:80,clientY:50,target:{nodeType:1,closest:()=>null},

@@ -12,6 +12,7 @@ struct LiveRun {
     let error: String?
     let text: String
     let approval: (id: String, details: String)?
+    var taskTitle: String = ""
     var running: Bool { finished == nil }
 
     /// The rows of /v1/agents/live that serve one of `uid`'s conversations (their tag is "<uid>:<conversation key>").
@@ -22,27 +23,24 @@ struct LiveRun {
             guard let id = r["id"] as? String, let tag = (r["tags"] as? [String: Any])?["conversation"] as? String,
                   tag.hasPrefix(prefix), tag.count > prefix.count else { return nil }
             var approval: (String, String)? = nil
-            if let a = r["approval"] as? [String: Any], let aid = a["id"] as? String {
+            if let a = r["approval"] as? [String: Any], let aid = a["id"] as? String,
+               a["conversation"] as? String == tag {
                 approval = (aid, LiveRun.describe(a["details"]))
             }
             return LiveRun(id: id, key: String(tag.dropFirst(prefix.count)), agent: r["agent"] as? String ?? "",
                            started: (r["started"] as? NSNumber)?.doubleValue ?? 0, finished: (r["finished"] as? NSNumber)?.doubleValue,
-                           ok: r["ok"] as? Bool, error: r["error"] as? String, text: r["text"] as? String ?? "", approval: approval)
+                           ok: r["ok"] as? Bool, error: r["error"] as? String, text: r["text"] as? String ?? "", approval: approval,
+                           taskTitle: (r["tags"] as? [String: Any])?["task_title"] as? String ?? "")
         }
     }
 
-    /// What an approval asks for, in a line: the tool and its command or file, else whatever it holds.
+    /// Include the complete operation and its scope in the scrollable review card.
     static func describe(_ d: Any?) -> String {
         guard let d else { return "" }
         if let s = d as? String { return s }
-        if let m = d as? [String: Any] {
-            let tool = (m["tool"] ?? m["name"]) as? String ?? ""
-            let input = m["input"] as? [String: Any] ?? m
-            let what = ["command", "file_path", "path", "url", "description", "summary"].lazy.compactMap { input[$0] as? String }.first ?? ""
-            let s = [tool, what].filter { !$0.isEmpty }.joined(separator: "：")
-            if !s.isEmpty { return s }
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: d), let s = String(data: data, encoding: .utf8) else { return "" }
+        guard JSONSerialization.isValidJSONObject(d),
+              let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+              let s = String(data: data, encoding: .utf8) else { return "" }
         return s
     }
 
@@ -56,14 +54,12 @@ struct LiveRun {
     }
 }
 
-/// One thing worth telling you about: a conversation whose agents have all stopped (done or failed), or an agent waiting
-/// for your approval.
+/// A conversation whose agents have all stopped.
 struct AlertEvent {
-    enum Kind: String { case done, failed, approval }
+    enum Kind: String { case done, failed }
     let kind: Kind
     let key: String
     let run: LiveRun
-    var approvalId: String? { kind == .approval ? run.approval?.id : nil }
 }
 
 /// Turns successive snapshots into events. A conversation is told about once all its runs have finished — an answer
@@ -73,8 +69,6 @@ final class AlertTracker {
     let since: Double
     private var handled = Set<String>()        // finished runs already accounted for
     private var handledOrder: [String] = []
-    private var askedOrder: [String] = []
-    private var asked = Set<String>()          // approvals already told about
 
     init(since: Double) { self.since = since }
 
@@ -87,9 +81,6 @@ final class AlertTracker {
         }
         for key in order {
             let rs = byKey[key]!
-            for r in rs where r.running {
-                if let a = r.approval, !asked.contains(a.id) { asked.insert(a.id); askedOrder.append(a.id); out.append(AlertEvent(kind: .approval, key: key, run: r)) }
-            }
             if rs.contains(where: \.running) { continue }                       // still at work: wait for the last of them
             let fresh = rs.filter { !handled.contains($0.id) }
             guard !fresh.isEmpty else { continue }
@@ -102,10 +93,6 @@ final class AlertTracker {
         if handledOrder.count > 4096 {
             let expired = handledOrder.count-4096
             handledOrder.prefix(expired).forEach { handled.remove($0) }; handledOrder.removeFirst(expired)
-        }
-        if askedOrder.count > 4096 {
-            let expired = askedOrder.count-4096
-            askedOrder.prefix(expired).forEach { asked.remove($0) }; askedOrder.removeFirst(expired)
         }
         return out
     }

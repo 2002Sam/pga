@@ -269,25 +269,31 @@ function renderApprovalNotices(rows, uid) {
   for (const id of settledApprovals) if (!pending.has(id)) settledApprovals.delete(id);
   for (const [id, row] of pending) {
     if (settledApprovals.has(id) || document.getElementById('approval-' + id)) continue;
-    const a = row.approval, key = a.conversation.slice(uid.length + 1);
     const card = document.createElement('section');
-    card.className = 'approval-card'; card.id = 'approval-' + id; card.dataset.approvalId = id; card.dataset.owner = uid;
-    const name = row.tags?.task_title || S.chats?.find?.(c => c.key === key)?.title || key;
-    card.innerHTML = `<strong>${L('需要你的授权', 'Approval required')}</strong>
-      <div class="approval-task">${esc([name, row.agent].filter(Boolean).join(' · '))}</div>
-      <pre>${esc(typeof a.details === 'string' ? a.details : JSON.stringify(a.details, null, 2))}</pre>
+    card.className = 'ntc nt-warn nt-approval'; card.id = 'approval-' + id; card.dataset.approvalId = id; card.dataset.owner = uid;
+    card.setAttribute('aria-label', L('需要你的授权', 'Approval required'));
+    const key = row.approval.conversation.slice(uid.length + 1);
+    const title = row.tags?.task_title || S.chats?.find(c => c.key === key)?.title || key;
+    card.innerHTML = `<button type="button" class="approval-open"></button>
       <div class="approval-actions"><button data-tool-approval="deny">${L('拒绝','Deny')}</button>
       <button data-tool-approval="full">${L('本对话完全批准','Full access for this chat')}</button>
       <button class="primary" data-tool-approval="allow">${L('允许这次','Allow once')}</button></div>
       <div data-approval-status role="status"></div>`;
-    approvalHost().append(card);
+    const link = card.querySelector('.approval-open');
+    link.textContent = title + ' ↗';
+    link.title = L('查看对话', 'Open conversation') + ' · ' + title;
+    link.onclick = async () => {
+      if (S.uid !== uid) return;
+      try { await stOpenCompleted(key); } catch (err) { toast(err.message); }
+    };
+    noticeHost().prepend(card);
   }
 }
 let accApprovalPolling = false;
 setInterval(async () => {
   if (pgaTop !== window || accApprovalPolling) return;
   const uid = S.uid;
-  for (const card of document.querySelectorAll('#approvalNotices [data-owner]')) {
+  for (const card of document.querySelectorAll('#approvalNotices [data-owner], #ntbox [data-approval-id]')) {
     if (card.dataset.owner !== uid) { const cancel = card.querySelector('[data-cancel]'); if (cancel) cancel.click(); else card.remove(); }
   }
   if (!uid || (window.PGA_NATIVE?.approvalNotifications && window.PGA_NATIVE.uid === uid)) return;
@@ -404,7 +410,7 @@ document.addEventListener('click', async e => {
   const box = b.closest('[data-approval-id]'), uid = S.uid;
   if (!box || box.dataset.owner !== uid) return;
   const id = box.dataset.approvalId;
-  box.querySelectorAll('button').forEach(x => x.disabled = true);
+  box.querySelectorAll('[data-tool-approval]').forEach(x => x.disabled = true);
   const status = box?.querySelector('[data-approval-status]');
   if (status) status.textContent = L('正在处理，请稍候…', 'Processing, please wait…');
   const controller = new AbortController();
@@ -421,6 +427,6 @@ document.addEventListener('click', async e => {
       ? L('审批请求超时，尚未确认结果。若仍在等待，可以重试。', 'Approval timed out. If it is still pending, retry.')
       : err.message;
     if (status) status.textContent = message;
-    box?.querySelectorAll('button').forEach(x => x.disabled = false);
+    box?.querySelectorAll('[data-tool-approval]').forEach(x => x.disabled = false);
   } finally { clearTimeout(timeout); }
 });

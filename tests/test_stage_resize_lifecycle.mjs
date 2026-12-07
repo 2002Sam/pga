@@ -27,13 +27,17 @@ function harness() {
   }, setPointerCapture(id) { this.captured = id; }, hasPointerCapture(id) { return this.captured === id; }, releasePointerCapture(id) { if (this.captured === id) this.captured = null; }};
   const document = {addEventListener: (name, fn) => documentEvents.set(name, fn), querySelector: () => null};
   const window = {addEventListener: (name, fn) => windowEvents.set(name, fn), getSelection: () => null};
-  let saves = 0;
+  let saves = 0, renders = 0;
+  const frames = new Map();
   const ST = {nodes: [n], units: [], focus: n.id};
   const context = {
     ST, S: {view: 'stage'}, document, window,
     $: selector => selector === '#vStage' ? v : selector === '#starena' ? arena : null,
     stRightPanBind() {}, stMiddlePanBind() {}, stPageClickBind() {}, stReorderStop() {},
-    stArena: () => ({w: 1200, h: 800}), stSave: () => saves++, stRender() {}, stMapView() {},
+    stArena: () => ({w: 1200, h: 800}), stSave: () => saves++, stRender() { renders++; },
+    requestAnimationFrame(fn) { frames.set(1, fn); return 1; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    stMapView() {},
     stScrollTo() {}, stLayout: () => ({off: 0}), stEdgeHold: () => null,
     stResizeIntoGap() {}, stSL: () => 0, stPanEnd() {}, stWireEnd() {}, stDragFlush() {}, stDrop() {},
     stDockCancel() {}, stClickSize() {}, stContexts() {}, getSelection: () => null,
@@ -45,7 +49,7 @@ function harness() {
     pointerId, button: 0, clientX: 100, clientY: 100, screenX: 100, screenY: 100,
     target: handle, preventDefault() {}, stopPropagation() {}, ...extra,
   });
-  return {ST, arena, arenaEvents, documentEvents, windowEvents, classes, n, handle, pointer, get saves() { return saves; }};
+  return {ST, frames, get renders() { return renders; }, arena, arenaEvents, documentEvents, windowEvents, classes, n, handle, pointer, get saves() { return saves; }};
 }
 
 test('resize pointer cancellation clears only the matching pointer and dragging state', () => {
@@ -104,4 +108,18 @@ test('window blur forcibly clears an active resize and later pointerup is harmle
   assert(!h.classes.has('dragging') && !h.classes.has('resizing'));
   h.arenaEvents.get('pointerup')(h.pointer(13));
   assert.equal(h.saves, 1, 'cleanup remains idempotent after blur');
+});
+
+test('rapid edge movements share one paint and release commits the latest width', () => {
+  const h = harness();
+  h.arenaEvents.get('pointerdown')(h.pointer(5));
+  for (const clientX of [110, 125, 140]) {
+    h.arenaEvents.get('pointermove')(h.pointer(5, {clientX}));
+  }
+  assert.equal(h.frames.size, 1);
+  assert.equal(h.renders, 0);
+  h.arenaEvents.get('pointerup')(h.pointer(5, {clientX:140}));
+  assert.equal(h.renders, 1);
+  assert.equal(h.n.mw, 460);
+  assert.equal(h.frames.size, 0);
 });

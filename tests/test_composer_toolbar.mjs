@@ -11,13 +11,14 @@ class FakeElement {
     this.dataset = {}; this.attrs = {}; this.handlers = {}; this.hidden = false; this.disabled = false;
     this.title = ''; this.innerHTML = ''; this.textContent = '';
     const names = new Set();
-    this.classList = { add: (...xs) => xs.forEach(x => names.add(x)), contains: x => names.has(x),
+    this.classList = { add: (...xs) => xs.forEach(x => names.add(x)), remove: (...xs) => xs.forEach(x => names.delete(x)), contains: x => names.has(x),
       toggle: (x, force) => { const on = force === undefined ? !names.has(x) : !!force; on ? names.add(x) : names.delete(x); return on; },
       toString: () => [...names].join(' ') };
     Object.defineProperty(this, 'className', { get: () => this.classList.toString(), set: value => { names.clear(); String(value).split(/\s+/).filter(Boolean).forEach(x => names.add(x)); } });
   }
   get isConnected() { return !!this.parentElement; }
   append(...nodes) { for (const node of nodes) { if (!node) continue; node.remove?.(); node.parentElement = this; this.children.push(node); } }
+  prepend(...nodes) { for (const node of [...nodes].reverse()) { if (!node) continue; node.remove?.(); node.parentElement = this; this.children.unshift(node); } }
   appendChild(node) { this.append(node); return node; }
   remove() { if (!this.parentElement) return; const p = this.parentElement; p.children = p.children.filter(x => x !== this); this.parentElement = null; }
   replaceWith(...nodes) { const p = this.parentElement; if (!p) return; const i = p.children.indexOf(this); this.remove(); for (const n of nodes) { n.remove?.(); n.parentElement = p; p.children.splice(i++, 0, n); } }
@@ -111,4 +112,86 @@ test('composer controls keep text labels for accessibility and effort uses its c
   assert.equal(effortTrigger.dataset.composerSelect, 'chatEffort');
   assert.match(effortTrigger.getAttribute('aria-label'), /Effort/);
   assert.ok(effortTrigger.innerHTML.includes('<svg'));
+});
+
+test('narrow composer keeps one row by folding assist tools, compacting labels, then folding input tools', () => {
+  const chats = fs.readFileSync(new URL('app-chats.js', webDir), 'utf8');
+  const css = fs.readFileSync(new URL('app.css', webDir), 'utf8');
+  assert.match(css, /#ccomp \.compact-composer > \.composer-options \{[^}]*flex-wrap:nowrap/);
+  assert.match(css, /#ccomp \.composer-tool-group \{[^}]*flex-wrap:nowrap/);
+  assert.match(css, /#ccomp \.composer-model-pair \{[^}]*flex-wrap:nowrap/);
+
+  const h = loadComposer();
+  const modelName = new FakeElement('span'); modelName.className = 'composer-model-name'; modelName.textContent = 'Gemini 4 Neon';
+  h.model.append(modelName);
+  const quotaSummary = new FakeElement('span'); quotaSummary.className = 'composer-quota-summary'; quotaSummary.textContent = '每周剩余 70%';
+  h.usage.append(quotaSummary);
+
+  const overflowCode = chats.slice(chats.indexOf('let composerOverflowRO = null'));
+  vm.runInContext(overflowCode, h.c);
+  h.c.compactComposer();
+
+  const panel = h.bar.querySelector('.composer-options');
+  const inputGroup = panel.querySelector('.composer-input-tools');
+  const assistGroup = panel.querySelector('.composer-assist-tools');
+  const overflowWrap = panel.querySelector('.composer-overflow-wrap');
+  const trigger = panel.querySelector('[data-composer-overflow]');
+  const popover = panel.querySelector('[data-composer-overflow-panel]');
+
+  // Simulate layout width based on visible controls and active compact classes.
+  let availableWidth = 800;
+  Object.defineProperty(panel, 'clientWidth', { get: () => availableWidth });
+  Object.defineProperty(panel, 'scrollWidth', {
+    get() {
+      const visibleCount = g => [...g.children].filter(el => !el.hidden && el.tagName !== 'SELECT').length;
+      const inputW = visibleCount(inputGroup) * 30;
+      const assistW = visibleCount(assistGroup) * 30;
+      const modelW = panel.classList.contains('composer-compact-model') ? 90 : 140;
+      const effortW = panel.classList.contains('composer-compact-effort') ? 28 : 52;
+      const quotaW = panel.classList.contains('composer-compact-quota') ? 28 : 210;
+      const overflowW = overflowWrap.hidden ? 0 : 30;
+      return inputW + assistW + modelW + effortW + quotaW + overflowW;
+    },
+  });
+
+  // Wide: everything fits, nothing folded.
+  h.c.fitComposerToolbar(h.bar);
+  assert.equal(overflowWrap.hidden, true);
+  assert.equal(popover.children.length, 0);
+  assert.equal(panel.classList.contains('composer-compact-quota'), false);
+
+  // Medium narrow: assist tools fold right-to-left, keeping left-to-right order in popover; active dot shows.
+  availableWidth = 530;
+  h.c.fitComposerToolbar(h.bar);
+  assert.equal(overflowWrap.hidden, false);
+  assert.deepEqual([...popover.children], [h.multi, h.knowledge, h.polish]);
+  assert.equal(assistGroup.classList.contains('is-empty'), true);
+  assert.equal(trigger.classList.contains('has-active'), true);
+  assert.equal(panel.classList.contains('composer-compact-quota'), false);
+
+  // Narrower: quota text collapses to icon before input tools fold.
+  availableWidth = 360;
+  h.c.fitComposerToolbar(h.bar);
+  assert.equal(panel.classList.contains('composer-compact-quota'), true);
+  assert.deepEqual([...inputGroup.children], [h.attach, h.mic, h.web]);
+
+  // Ultra narrow: effort/model compact and input tools fold in front of assist tools.
+  availableWidth = 200;
+  h.c.fitComposerToolbar(h.bar);
+  assert.equal(panel.classList.contains('composer-compact-effort'), true);
+  assert.equal(panel.classList.contains('composer-compact-model'), true);
+  assert.equal(popover.children[0], h.attach);
+  assert.equal(popover.children[popover.children.length - 1], h.polish);
+  assert.equal(inputGroup.classList.contains('is-empty'), true);
+
+  // Widening restores everything to original groups and hides overflow trigger.
+  availableWidth = 800;
+  h.c.fitComposerToolbar(h.bar);
+  assert.equal(overflowWrap.hidden, true);
+  assert.equal(popover.children.length, 0);
+  assert.deepEqual([...inputGroup.children], [h.attach, h.mic, h.web]);
+  assert.deepEqual([...assistGroup.children], [h.multi, h.knowledge, h.polish]);
+  assert.equal(panel.classList.contains('composer-compact-quota'), false);
+  assert.equal(panel.classList.contains('composer-compact-effort'), false);
+  assert.equal(panel.classList.contains('composer-compact-model'), false);
 });

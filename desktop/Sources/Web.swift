@@ -31,7 +31,7 @@ enum Web {
         cfg.websiteDataStore = .default()
         cfg.setURLSchemeHandler(scheme, forURLScheme: "pga")
         let uc = WKUserContentController()
-        var boot = page; boot["uid"] = AppDelegate.shared.config.uid; boot["petNotifications"] = true
+        var boot = page; boot["uid"] = AppDelegate.shared.config.uid; boot["petNotifications"] = true; boot["approvalNotifications"] = true
         let json = (try? JSONSerialization.data(withJSONObject: boot)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         uc.addUserScript(WKUserScript(source: """
         window.PGA_NATIVE = \(json);
@@ -62,6 +62,7 @@ enum Web {
         cfg.websiteDataStore = .default()
         let uc = WKUserContentController(), uid = AppDelegate.shared.config.uid
         var native = extra; native["composerShortcut"] = true; native["float"] = float; native["uid"] = uid; native["petNotifications"] = true; native["browser"] = true; native["readingBrowser"] = true
+        native["stagePinShortcuts"] = true; native["approvalNotifications"] = true
         let json = (try? JSONSerialization.data(withJSONObject: native)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         uc.addUserScript(WKUserScript(source: """
         try { if ("\(uid)") localStorage.setItem("pga_uid", "\(uid)"); } catch (e) {}
@@ -211,6 +212,10 @@ final class DropWebView: WKWebView {
 /// Browser chores WebKit leaves to its host: alerts, file pickers, links out of PGA, the microphone for voice input.
 class WebChrome: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var downloads: [ObjectIdentifier: (WKDownload, NSWindow?)] = [:]
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        (webView as? DropWebView)?.composerShortcut?.pinLayerEnabled = false
+    }
 
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         // The authorized download ticket is a navigation in the file-page iframe.

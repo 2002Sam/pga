@@ -7,7 +7,7 @@ function setup(mode) {
   const listeners = {}, timers = new Map(), status = {textContent: ''};
   const buttons = ['deny', 'allow', 'full'].map(toolApproval => ({disabled: false, dataset: {toolApproval, id: 'approval'}}));
   let removed = false;
-  const box = {querySelectorAll: () => buttons, querySelector: () => status, remove: () => { removed = true; }};
+  const box = {dataset: {approvalId:'approval', owner:'user'}, querySelectorAll: () => buttons, querySelector: () => status, remove: () => { removed = true; }};
   buttons.forEach(b => b.closest = () => box);
   const calls = [];
   const context = vm.createContext({
@@ -29,7 +29,7 @@ function setup(mode) {
   return {context, buttons, status, timers, calls, click, removed: () => removed};
 }
 
-test('full approval saves the cache, closes modal and prevents duplicate clicks', async () => {
+test('full approval saves the cache, dismisses the request card and prevents duplicate clicks', async () => {
   const ui = setup('success');
   const pending = ui.click();
   assert.ok(ui.buttons.every(b => b.disabled));

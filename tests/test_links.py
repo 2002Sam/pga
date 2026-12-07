@@ -28,7 +28,8 @@ for line in sys.stdin:
     if meth == "initialize":
         send({"id": mid, "result": {"userAgent": "fake"}})
     elif meth == "account/read":
-        send({"id": mid, "result": {"account": {"type": "chatgpt", "planType": "plus"}, "requiresOpenaiAuth": True}})
+        account = None if p.get("refreshToken") else {"type": "chatgpt", "planType": "plus"}
+        send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
     elif meth == "account/rateLimits/read":
         send({"id": mid, "result": {"rateLimits": {"primary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": 1999999999}}}})
     elif meth == "thread/start":
@@ -96,6 +97,26 @@ def test_codex_keeps_one_thread_per_conversation_and_resumes_it_after_a_restart(
     c = links.probe("cx", ad, {}, None)                                                   # the heartbeat: no model call
     assert c.state == "online" and c.via == "app-server" and "plus" in c.detail
     assert c.quota["remaining"] == pytest.approx(0.7) and c.quota["source"] == "codex_live"
+
+
+def test_codex_reports_server_reroute_for_this_turn(tmp_path):
+    from pga.agents.adapters import CodexLocal
+    server = links.CodexServer("codex", [], {})
+    class Peer:
+        def request(self, method, params, timeout):
+            if method == "thread/start":
+                return {"thread": {"id": "thread"}, "model": "gpt-6.2-astra"}
+            assert method == "turn/start" and params["model"] == "gpt-6.2-astra"
+            for turn, mid in [("turn", "gpt-6-sol"), ("other", "gpt-6-luna")]:
+                server._notify({"method": "model/rerouted", "params": {
+                    "threadId": "thread", "turnId": turn, "toModel": mid}})
+            server._notify({"method": "item/agentMessage/delta", "params": {"threadId": "thread", "delta": "4"}})
+            server._notify({"method": "turn/completed", "params": {"threadId": "thread", "turn": {"status": "completed"}}})
+            return {"turn": {"id": "turn"}}
+    server.rpc = Peer()
+    result = server.turn(CodexLocal("codex", {}), AgentTask("test", workspace=str(tmp_path),
+                         meta={"model": "gpt-6.2-astra", "effort": "low"}))
+    assert result.ok and result.model == "gpt-6-sol"
 
 
 def test_codex_idle_reaper_preserves_active_turn_then_reaps_and_can_restart():
@@ -551,3 +572,102 @@ def test_codex_forks_before_selected_turn_and_checks_server_boundary():
     turns.append({**turns[1], "id": "duplicate"})
     assert links.CodexServer._fork_before(server, legacy, {}) is None
     assert sum(method == "thread/fork" for method, _ in calls) == 3
+
+
+def test_resumed_codex_can_read_source_after_directory_changes_at_same_access_level(tmp_path):
+    code = FAKE_APP_SERVER.replace('for piece in (reply[:5], reply[5:]):',
+        'from pathlib import Path\n'
+        '        source = Path(p["cwd"]) / "project.txt"\n'
+        '        reply += " | " + (source.read_text() if source.is_file() else "attachments only")\n'
+        '        for piece in (reply[:5], reply[5:]):')
+    ad = CodexLocal("cx", {"command": _script(tmp_path, "codex", code)})
+    attachments = tmp_path / 'attachments'
+    attachments.mkdir()
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'project.txt').write_text('source found')
+
+    def ask(folder):
+        return ad.run(AgentTask(prompt='inspect', workspace=str(folder),
+                                meta={'conversation': 'u:manager-worker', 'new_text': 'inspect'}))
+    original = ask(attachments)
+    resumed = ask(source)
+    assert original.text.endswith('attachments only')
+    assert resumed.ok and resumed.session_id == original.session_id
+    assert str(source) in resumed.text and resumed.text.endswith('source found')
+
+
+def test_model_switch_keeps_each_thread_and_effort_switch_resumes_it(tmp_path):
+    ad = CodexLocal("cx", {"command": _script(tmp_path, "codex", FAKE_APP_SERVER)})
+
+    def ask(window, model, effort):
+        key = links.model_conversation(ad.name, window, model)
+        return ad.run(AgentTask(prompt="full history", workspace=str(tmp_path), meta={
+            "conversation": window, "native_chat_key": key, "model": model, "effort": effort, "new_text": "next",
+        }))
+
+    first = ask("user:one", "model-a", "medium")
+    second = ask("user:one", "model-b", "high")
+    other = ask("user:two", "model-a", "medium")
+    assert first.ok and second.ok and other.ok
+    assert len({first.session_id, second.session_id, other.session_id}) == 3
+    links.CodexServer.close_all()
+    resumed = ask("user:one", "model-a", "xhigh")
+    assert resumed.session_id == first.session_id and resumed.text.endswith("next")
+    assert resumed.data["effort"] == "xhigh"
+
+
+def test_gemini_cli_continues_only_the_selected_window(tmp_path):
+    from pga.agents.adapters import GeminiLocal
+
+    cli = _script(tmp_path, "gemini", """
+        import json, sys, uuid
+        args = sys.argv[1:]
+        sid = args[args.index('--resume') + 1] if '--resume' in args else uuid.uuid4().hex
+        print(json.dumps({'session_id': sid, 'response': sys.stdin.read().strip()}))
+    """)
+    ad = GeminiLocal("gemini", {"command": cli})
+
+    def ask(key, text):
+        return ad.run(AgentTask(prompt="history plus " + text, workspace=str(tmp_path), meta={
+            "native_chat_key": key, "conversation": key, "new_text": text,
+        }))
+
+    first = ask("window A", "first")
+    second = ask("window A", "second")
+    other = ask("window B", "third")
+    assert first.ok and first.text == "history plus first"
+    assert second.ok and second.text == "second" and second.session_id == first.session_id
+    assert other.ok and other.text == "history plus third" and other.session_id != first.session_id
+
+
+def test_codex_screen_results_reach_live_image_urls(tmp_path):
+    from pga.agents import live
+    from fastapi.testclient import TestClient
+    from pga.api.app import create_app
+
+    script = FAKE_APP_SERVER.replace('        reply = ', '''        item = {"type":"mcpToolCall","server":"cua_repl","tool":"js","arguments":{"title":"Browser"},"id":"browser"}
+        send({"method":"item/started","params":{"threadId":tid,"turnId":turn,"item":item}})
+        item["result"] = {"content":[{"type":"image","mimeType":"image/png","data":"YQ=="},{"type":"image","mimeType":"image/svg+xml","data":"Yg=="}]}
+        send({"method":"item/completed","params":{"threadId":tid,"turnId":turn,"item":item}})
+        second = {"id":"desktop","type":"dynamicToolCall","tool":"js","namespace":"cua_repl","contentItems":[{"type":"inputImage","imageUrl":"data:image/png;base64,Yg=="}]}
+        send({"method":"item/completed","params":{"threadId":tid,"turnId":turn,"item":second}})
+        reply = ''')
+    lid = live.start('screen-test')
+    try:
+        ad = CodexLocal('screen-test', {'command': _script(tmp_path, 'screen-peer', script)})
+        result = ad.run(AgentTask(prompt='test', workspace=str(tmp_path), meta={'conversation':'test:screens','live_id':lid}))
+        assert result.ok, result.error
+        row = next(x for x in live.snapshot() if x['id'] == lid)
+        assert [(s['server'], s['images']) for s in row['steps']] == [('cua_repl', [0]), ('cua_repl', [1])]
+        import json
+        item = {'id': 'fallback', 'type': 'mcp_tool_call', 'server': 'computer', 'tool': 'screenshot',
+                'result': {'content': [{'type': 'image', 'mimeType': 'image/png', 'data': 'Yw=='}]}}
+        ad.progress(json.dumps({'type': 'item.completed', 'item': item}), AgentTask(prompt='test', meta={'live_id': lid}))
+        with TestClient(create_app()) as client:
+            for ref, expected in enumerate([b'a', b'b', b'c']):
+                response = client.get(f'/v1/agents/live/{lid}/image/{ref}')
+                assert response.content == expected
+                assert response.headers['content-type'] == 'image/png'
+    finally:
+        live.finish(lid, True)

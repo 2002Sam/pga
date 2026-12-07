@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
-const src=fs.readFileSync(new URL('../src/pga/web/app-live.js',import.meta.url),'utf8');
-const code=src.slice(src.indexOf('function liveSnap()'),src.indexOf('// Keep DOM nodes'));
+const code=fs.readFileSync(new URL('../src/pga/web/app-live-transport.js',import.meta.url),'utf8');
 test('multiple frames share one socket and receive fresh deltas without HTTP',async()=>{
  let sockets=0,requests=0;
  const host={location:{protocol:'http:',host:'localhost'},WebSocket:class{constructor(){sockets++}close(){this.onclose()}}};
@@ -52,4 +51,63 @@ test('reloadable chat frames delegate the shared request to the durable top wind
  const replacement=vm.createContext({window:{top},api:()=>{throw Error('must use stage')}});vm.runInContext(code,replacement);
  const second=replacement.liveSnap();assert.equal(first,second);resolve([{id:'preserved'}]);
  assert.equal((await second)[0].id,'preserved');assert.equal(top.__pgaLive.pending,false);
+});
+test('single-chat polls read their bucket and follow retags, removal and HTTP fallback',async()=>{
+ const tag='u:chat:one', other='u:chat:two', host={location:{protocol:'http:',host:'local'},WebSocket:class{}};
+ host.top=host;
+ const row=(id,conversation,started=1)=>({id,started,tags:{conversation}});
+ const all=[row('a',tag,2),row('b',other),row('c',tag,1)];
+ const c=vm.createContext({window:host,api:async()=>all});vm.runInContext(code,c);
+ assert.deepEqual(Array.from(await c.liveSnap(tag),r=>r.id),['a','c']);
+ const emit=data=>host.__pgaLive.socket.onmessage({data:JSON.stringify(data)});
+ emit(all);
+ assert.deepEqual(Array.from(await c.liveSnap(tag),r=>r.id),['c','a']);
+ emit({type:'live_delta',runs:[row('a',other,2)],removed:['c']});
+ assert.equal((await c.liveSnap(tag)).length,0);
+ assert.deepEqual(Array.from(await c.liveSnap(other),r=>r.id),['b','a']);
+ assert.equal(host.__pgaLive.data,null,'reading one chat does not materialize the global list');
+ assert.deepEqual(Array.from(await c.liveSnap(),r=>r.id),['b','a']);
+});
+
+test('the worker parses shared deltas and returns only the requested chat, status, or screenshots', async () => {
+  const messages = [];
+  const host = {location:{protocol:'http:',host:'localhost'}, postMessage:m=>messages.push(m), WebSocket:class{}};
+  const worker = vm.createContext({self:host,api:async()=>[]});
+  vm.runInContext(code,worker);
+  const read = async (id, conversation, summary) => {
+    await host.onmessage({data:{id,conversation,summary}});
+    return messages.pop().rows;
+  };
+  await read(1);
+  const run = {id:'a',running:true,tags:{conversation:'u:chat:a'},text:'answer',steps:[{tool:'shell'}, {images:['image-ref']}]};
+  const socket = host.__pgaLive.socket;
+  socket.onmessage({data:JSON.stringify([run, {...run,id:'b',tags:{conversation:'u:chat:b'}}])});
+  assert.equal((await read(2,'u:chat:a'))[0].text,'answer');
+  assert.equal((await read(5,['u:chat:a','u:chat:b'])).length,2);
+  assert.equal((await read(6,{contains:':chat:b'}))[0].id,'b');
+  const status = await read(3,undefined,true);
+  assert.equal(status.length,2);
+  assert.equal(status[0].text,undefined);
+  assert.equal(status[0].steps,undefined);
+  assert.equal((await read(4,undefined,'screens'))[0].steps.length,1);
+  socket.onmessage({data:JSON.stringify({type:'mesh_revision',revision:2})});
+  assert.equal(messages.pop().mesh,true);
+});
+
+test('worker startup failure releases simultaneous readers through the shared fallback', async () => {
+  let http = 0, workers = 0;
+  const host = {document:{}, Worker:class {
+    constructor() { workers++; }
+    postMessage() {}
+    terminate() {}
+  }};
+  host.top=host;
+  const ctx=vm.createContext({window:host,api:async()=>{http++;return [{id:'r',tags:{conversation:'u:c'}}];}});
+  vm.runInContext(code,ctx);
+  const all=ctx.liveSnap(), single=ctx.liveSnap('u:c');
+  host.__pgaLive.worker.onerror();
+  assert.equal((await all).length,1);
+  assert.equal((await single)[0].id,'r');
+  assert.equal(workers,1);
+  assert.equal(http,1);
 });

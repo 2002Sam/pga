@@ -30,7 +30,8 @@ ABOUT = {"PGA": "the AI agent app being built here (PGA): its interface, canvas 
                 "(Claude Code, Codex, Hermes, ChatGPT), importing conversations, translation, the world tree",
          "简历投递": "job hunting: CVs, cover letters, applications, interviews",
          "论文思考": "their research papers: drafts and LaTeX, related work, method, experiments, figures and tables, academic translation"}
-EVERYDAY = "日常对话"
+EVERYDAY = "默认"
+LEGACY_EVERYDAY = "日常对话"
 MAX_NEW = 4                       # broad projects the model may add beyond your list, in all
 BATCH = 60
 ALIASES = {"论文思考": ["paper", "论文", "densehap", "latex", "thesis"], "简历投递": ["简历", "求职", "resume", "cv", "job"],
@@ -55,6 +56,12 @@ def state(user: User) -> dict:
     st.setdefault("list", list(st["mine"]))
     st.setdefault("of", {})
     st.setdefault("about", dict(ABOUT))
+    if not st.get("default_category_v1"):
+        for field in ("of", "manual", "merged"):
+            st[field] = {k: EVERYDAY if v == LEGACY_EVERYDAY else v for k, v in st.get(field, {}).items()}
+        for field in ("mine", "list"):
+            st[field] = [v for v in st[field] if v != LEGACY_EVERYDAY]
+    st["merged"] = {**st.get("merged", {}), LEGACY_EVERYDAY: EVERYDAY}
     return st
 
 
@@ -100,16 +107,19 @@ def rename(user: User, old: str, new: str) -> str:
         raise ValueError("Unknown conversation category")
     if not new or len(new) > 60:
         raise ValueError("Category name must be 1 to 60 characters")
-    if new == EVERYDAY:
+    if new in (EVERYDAY, LEGACY_EVERYDAY):
         raise ValueError("That category name is reserved")
-    if new != old and new in st["list"]:
+    if new == old:
+        return old
+    if new in st["list"] or new in st.get("archived_groups", {}):
         raise ValueError("A category with that name already exists")
     st["list"] = [new if p == old else p for p in st["list"]]
     st["mine"] = [new if p == old else p for p in st["mine"]]
     st["of"] = {k: new if p == old else p for k, p in st["of"].items()}
     st["manual"] = {k: new if p == old else p for k, p in st.get("manual", {}).items()}
     st["about"] = { (new if p == old else p): v for p, v in st.get("about", {}).items() }
-    st.setdefault("merged", {})[old] = new
+    st["merged"] = {k: new if v == old else v for k, v in st["merged"].items() if k != new}
+    st["merged"][old] = new
     save(user, st)
     prefs = dict(user.preferences or {})
     prefs["project_managers"] = {k: new if v == old else v for k, v in (prefs.get("project_managers") or {}).items()}
@@ -135,7 +145,7 @@ def by_rule(folder: str, projects: list[str]) -> str | None:
 def project_of(st: dict, key: str, folder: str) -> str:
     """What a conversation is shown under: what was decided for it, else what its folder says, else 日常对话."""
     if key.startswith("chat:free-") and key not in st["of"]:
-        return ""
+        return EVERYDAY
     p = st["of"].get(key) or by_rule(folder, st["list"]) or EVERYDAY
     return (st.get("merged") or {}).get(p, p)           # a folder merged into another (pga.consolidate) is shown as that one
 
@@ -164,7 +174,10 @@ def sort(rt: "Runtime", user: User, items: list | None = None, limit: int = 240,
         st["list"] = list(dict.fromkeys([*st["mine"], *st["of"].values()]))
     todo, ruled = [], 0
     for it in items:
-        if it.key in st["of"] or it.key.startswith("chat:free-"):
+        if it.key.startswith("chat:free-"):
+            st["of"].setdefault(it.key, EVERYDAY)
+            continue
+        if it.key in st["of"]:
             continue
         p = by_rule(it.project, st["list"])
         if p:
@@ -190,6 +203,7 @@ def sort(rt: "Runtime", user: User, items: list | None = None, limit: int = 240,
             p = str(d.get(f"i{i}") or "").strip()[:40]
             if not p:
                 continue
+            p = st["merged"].get(p, p)
             if p != EVERYDAY and p not in st["list"]:
                 if len([x for x in st["list"] if x not in st["mine"]]) >= MAX_NEW:
                     p = EVERYDAY

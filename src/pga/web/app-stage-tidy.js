@@ -75,13 +75,14 @@ function stTidyRepair(wins) {
 }
 function stTidyStage() {
   window.stDockCancel?.(); window.stShiftStop?.(); stReorderStop();
-  const wins = stWins(), recent = new Map(recentItems().map(x => [x.item,x]));
-  stTidyRepair(wins);
+  const all = stWins(), wins = all.filter(w => !w.screenPin), recent = new Map(recentItems().map(x => [x.item,x]));
+  stTidyRepair(all);
   const plan = stTidyPlan(wins, recent), width = Math.max(1, Math.floor((stArena().w - 2 * ST_PADX) / 2));
+  const slots = all.flatMap((w, i) => w.screenPin ? [] : [i]);
   for (const [i,w] of plan.ordered.entries()) {
     const folded = !plan.keep.has(w.id);
     if (folded !== !!w.small) stKidKeep(w, folded);
-    w.ord = i; w.bw = width; w.kw = width; w.tidyCompact = true; w.tidyLinear = true;
+    w.ord = slots[i]; w.bw = width; w.kw = width; w.tidyCompact = true; w.tidyLinear = true;
     w.small = folded; w.mini = false;
     for (const key of ['big','fullscreen','bigWidth','pre','branchGap','fx','fy','overviewOrder','catOrd','kidsCollapsed','branchDocked']) delete w[key];
   }
@@ -90,7 +91,7 @@ function stTidyStage() {
   ST.catOpen?.clear(); ST.mapExpanded?.clear(); ST.stageOpen?.clear();
   ST.foldCatIds = {}; delete ST.foldAllIds; ST.projectLimits = {};
   ST.shift = 0; ST.sortLead = 0; ST.spaceRight = 0; ST.sortAnchor = null;
-  if (!plan.keep.has(ST.focus)) ST.focus = plan.ordered.find(w => plan.keep.has(w.id))?.id || null;
+  if (!all.some(w => w.id === ST.focus && w.screenPin) && !plan.keep.has(ST.focus)) ST.focus = plan.ordered.find(w => plan.keep.has(w.id))?.id || null;
   // A bulk reorder may move windows across dozens of screens. Commit their
   // final positions before revealing them instead of animating an empty view.
   const stage = window.document?.querySelector('#vStage');

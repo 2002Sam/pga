@@ -42,6 +42,9 @@ test('native document gestures reuse stage gliding without consuming scroll or z
   const h=setup(), send=data=>h.ctx.window.stNativeWheel({deltaX:0,deltaY:60,deltaMode:0,...data});
   assert.equal(send({rightButton:true}),true);h.drain();assert.equal(h.arena.scrollLeft,180);
   assert.equal(send({shiftKey:true,deltaY:-60}),true);h.drain();assert.equal(h.arena.scrollLeft,100);
+  for(const dx of [7,-7]){
+    assert.equal(send({deltaX:dx,deltaY:1}),true);assert.equal(h.frames.size,0);assert.equal(h.arena.scrollLeft,dx>0?107:100);
+  }
   for(const data of [{},{shiftKey:true,ctrlKey:true},{rightButton:true,metaKey:true},{shiftKey:true,deltaY:NaN}])assert.equal(send(data),false);
   h.ctx.S.view='chats';assert.equal(send({shiftKey:true}),false);assert.equal(h.arena.scrollLeft,100);
 });
@@ -62,6 +65,21 @@ test('a delayed trackpad event within a confirmed stream preserves its distance'
  h.step(65);h.event({deltaY:2});h.drain();
  assert.equal(h.arena.scrollLeft,110);
  h.wait(200);h.wheel({deltaY:4});assert.equal(h.arena.scrollLeft,190,'a separate notch still receives its minimum step');
+});
+test('a slow first paint does not turn a continuous swipe into a boosted notch',()=>{
+ const h=setup();
+ h.event({deltaY:4});h.step(60);
+ h.event({deltaY:4});h.step();h.event({deltaY:4});h.drain();
+ assert.equal(h.arena.scrollLeft,112);
+});
+test('a fine swipe close to either boundary keeps its distance on the first paint and after clamping',()=>{
+ for(const [left, delta] of [[1190,2],[10,-2]]){
+   const h=setup();h.arena.scrollLeft=left;
+   h.event({deltaY:delta});h.step();
+   assert(Math.abs(h.arena.scrollLeft-left)<=Math.abs(delta));
+   h.event({deltaY:delta});h.drain();
+   assert.equal(h.arena.scrollLeft,left+2*delta);
+ }
 });
 test('a fine stream follows closely without a lurch, and external navigation cancels it',()=>{
  const h=setup();let most=0;

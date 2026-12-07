@@ -179,3 +179,20 @@ def test_timeline_metadata_does_not_load_answer_bodies(rt, user, session):
         event.remove(connection, 'before_cursor_execute', record)
     assert any(x.key == 'chat:memory' and x.chars == len('memory check') for x in items)
     assert statements and all('agent_runs.output' not in query for query in statements)
+
+
+def test_history_index_includes_old_chats_once_and_excludes_archived(rt, user, session):
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=900)
+    user.preferences = {**(user.preferences or {}), "archived_chats": ["chat:hidden"],
+                        "projects": {"drafts": {"chat:draft": {"at": now.isoformat()}}}}
+    session.add_all([
+        _run(user, "first title", old, {"conversation": "chat:old"}),
+        _run(user, "second question", old + timedelta(days=1), {"conversation": "chat:old"}),
+        _run(user, "hidden", now, {"conversation": "chat:hidden"}),
+    ])
+    session.flush()
+    index = Timeline(rt).history_index(user)
+    assert [row["item"] for row in index] == ["chat:draft", "chat:old"]
+    assert index[-1]["title"] == "first title"
+    assert datetime.fromisoformat(index[-1]["last"]) == old + timedelta(days=1)

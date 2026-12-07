@@ -56,7 +56,7 @@ def question(**kw):
 
 
 def batch(**kw):
-    return ReaderTranslation.model_validate({"blocks": [{"id": "p0", "text": "The method works."}], **kw})
+    return ReaderTranslation.model_validate({"service": "Local", "blocks": [{"id": "p0", "text": "The method works."}], **kw})
 
 
 @pytest.fixture
@@ -71,9 +71,14 @@ def services(monkeypatch):
         return service.reply("Local", text)
 
     def handle(req):
-        assert req.method == "POST" and req.url.scheme == "https"
+        assert req.url.scheme == "https"
+        assert req.method == ("GET" if req.url.host == "translate.googleapis.com" else "POST")
         assert "test-" not in str(req.url) and "test-secret" not in req.content.decode()
-        if req.url.host == "api.cognitive.microsofttranslator.com":
+        if req.url.host == "translate.googleapis.com":
+            assert req.url.path == "/translate_a/single" and req.url.params["client"] == "gtx"
+            assert "X-Goog-Api-Key" not in req.headers
+            name, source, target = "GoogleWeb", req.url.params["q"], req.url.params["tl"]
+        elif req.url.host == "api.cognitive.microsofttranslator.com":
             assert req.url.path == "/translate" and req.url.params["api-version"] == "3.0"
             assert req.headers["Ocp-Apim-Subscription-Key"] == "test-azure"
             assert req.headers["Ocp-Apim-Subscription-Region"] == "eastus"
@@ -96,7 +101,7 @@ def services(monkeypatch):
         value = service.reply(name, source)
         if isinstance(value, httpx.Response):
             return value
-        data = {"Bing": [{"translations": [{"text": value}]}], "Google": {"data": {"translations": [{"translatedText": value}]}},
+        data = {"GoogleWeb": [[[value, source]]], "Bing": [{"translations": [{"text": value}]}], "Google": {"data": {"translations": [{"translatedText": value}]}},
                 "Youdao": {"errorCode": "0", "translation": [value]}}
         return httpx.Response(200, json=data[name])
 
@@ -177,6 +182,26 @@ def test_direct_cloud_request(services, engine, lang):
     assert services.calls == [(engine, source, lang)] and not (calls or allocations)
 
 
+def test_default_google_needs_no_credentials_and_reuses_its_cache(services):
+    rt, user, *_ = runtime()
+    services.settings.google_translation_key = None
+    services.reply = lambda *_: "这是免密钥译文。"
+    request = ReaderTranslation(blocks=[{"id": "p0", "text": "A simple translation."}])
+    assert request.service == "GoogleWeb"
+    for _ in range(2):
+        assert translate(rt, user, request) == [{"id": "p0", "text": "这是免密钥译文。"}]
+    assert services.calls == [("GoogleWeb", "A simple translation.", "zh-CN")]
+
+
+@pytest.mark.parametrize('payload', [None, {}, [], [[None]], [['wrong shape']], [[[None]]]])
+def test_google_web_invalid_response_is_not_cached(services, payload):
+    rt, user, *_ = runtime()
+    services.reply = lambda *_: httpx.Response(200, json=payload)
+    result = translate(rt, user, batch(service='GoogleWeb'))
+    assert 'error' in result[0]
+    assert rt.session.query(TranslationCacheEntry).count() == 0
+
+
 @pytest.mark.parametrize("text", ["破损", "[9010] [9010]", "[9013]"])
 def test_damaged_spans_never_show_as_success(services, text):
     rt, user, *_ = runtime()
@@ -193,9 +218,9 @@ def test_partial_failure_preserves_successful_paragraph(services):
     result = translate(rt, user, paragraphs)
     assert "error" in result[0] and result[1]["text"] == "正常译文"
     services.reply = lambda *_: "重试成功"
-    after_retry = translate(rt, user, paragraphs.model_copy(update={"service": "Youdao"}))
+    after_retry = translate(rt, user, paragraphs)
     assert [b["text"] for b in after_retry] == ["重试成功", "正常译文"]
-    assert [name for name, _, _ in services.calls] == ["Google", "Google", "Youdao"] and not calls
+    assert [name for name, _, _ in services.calls] == ["Google", "Google", "Google"] and not calls
 
 
 @pytest.mark.parametrize("response", [httpx.Response(200, text="provider-secret"),
@@ -212,7 +237,7 @@ def test_invalid_provider_response_is_safe_failure(services, response):
 
 def test_protected_only_and_saved_text_work_without_provider(services):
     rt, user, calls, *_ = runtime()
-    warm = batch(blocks=[{"id": "p3", "text": "Previously translated [9010]."}])
+    warm = batch(service="Google", blocks=[{"id": "p3", "text": "Previously translated [9010]."}])
     assert translate(rt, user, warm)[0]["text"] == warm.blocks[0].text
     services.settings.google_translation_key = None
     source = [{"id": "p1", "text": "`x=1` [10] $a+b$."}, {"id": "p2", "text": "A new paragraph."}]
@@ -221,15 +246,18 @@ def test_protected_only_and_saved_text_work_without_provider(services):
     assert "PGA_GOOGLE_TRANSLATION_KEY" in result[2]["error"] and len(services.calls) == 1 and not calls
 
 
-def test_existing_model_translation_opens_without_contacting_any_service(services):
+def test_old_unscoped_cache_does_not_mask_provider_switch(services):
     rt, user, calls, *_ = runtime()
     old_key = hashlib.sha256(json.dumps(["reader", str(user.id), "zh-CN", "The method works."],
                                         ensure_ascii=False).encode()).hexdigest()
     rt.session.add(TranslationCacheEntry(key=old_key, source_lang="auto", target_lang="zh-CN", result="此前已保存的译文"))
     rt.session.commit()
-    for name in ("Local", "Youdao", "Bing", "Google"):
-        assert translate(rt, user, batch(service=name)) == [{"id": "p0", "text": "此前已保存的译文"}]
-    assert not (services.calls or calls)
+    services.reply = lambda name, text: name + " 新译文"
+    for name in ("Local", "Youdao", "Bing", "Google", "GoogleWeb"):
+        expected = [{"id": "p0", "text": name + " 新译文"}]
+        assert translate(rt, user, batch(service=name)) == expected
+        assert translate(rt, user, batch(service=name)) == expected
+    assert len(services.calls) == 5 and not calls
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 503])
@@ -383,7 +411,7 @@ def test_saved_translation_survives_reopen_and_only_sends_changed_paragraphs(tmp
     engine.dispose()
     with Session(create_engine(url)) as rt.session:
         original = {"id": "p7", "text": "The method works."}
-        assert translate(rt, user, batch(blocks=[original], service="Google")) == [original]
+        assert translate(rt, user, batch(blocks=[original])) == [original]
         assert len(services.calls) == 1
         changed = {"id": "p2", "text": "Updated paragraph."}
         assert translate(rt, user, batch(blocks=[original, changed])) == [original, changed]

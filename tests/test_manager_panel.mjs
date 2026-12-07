@@ -68,7 +68,7 @@ test('manager view and embedding parameters survive a URL update and reload',()=
 test('a standalone sidebar submits through the manager API without opening hidden stage windows',async()=>{
   const doc=fs.readFileSync(new URL('../src/pga/web/app-pmdoc.js',import.meta.url),'utf8'),calls=[];
   const host={S:{view:'chats'},ST:{nodes:[]},stOpen:()=>assert.fail('must keep the standalone conversation in place')};
-  const c=vm.createContext({S:{uid:'u',chat:'chat:pm-a'},PM:{name:'PGA'},window:{},Q:new URLSearchParams('pmpanel=1'),
+  const c=vm.createContext({notice:o=>o.onChoice(true),S:{uid:'u',chat:'chat:pm-a'},PM:{name:'PGA'},window:{},Q:new URLSearchParams('pmpanel=1'),
     chatSend(){},document:{querySelector:()=>null,querySelectorAll:()=>[],addEventListener(){}},setInterval(){},L:s=>s,
     loadChat:async()=>{},boardRefresh(){},pmHost:()=>host,pmSourceKey:()=> 'chat:origin',
     api:async(url,opts)=>{calls.push({url,body:opts.body});return {entry:{tasks:[{key:'chat:new'}]}};}});
@@ -160,4 +160,25 @@ test('embedded source lookup uses its canvas window id when the conversation key
   c.S.chat=null;c.frameElement={_pgaNodeId:'blank'};
   c.parent={S:{view:'stage'},ST:{nodes:[]},stOpen(){},pmPanelToggle(){},pmPanelStageOpen:source=>sources.push(source)};
   await c.pmPanelToggle();assert.deepEqual(sources,['blank']);
+});
+
+test('a pinned manager in one category does not block opening or folding another category manager',async()=>{
+  const {c}=setup(),opened=[],folded=[],focused=[];
+  c.S.view='stage';
+  const pmA={id:'pmA',type:'win',key:'chat:pm-a',managerProject:'PGA',screenPin:{x:0}};
+  const pmB={id:'pmB',type:'win',key:'chat:pm-b',managerProject:'Research',small:true};
+  c.ST={nodes:[{id:'a',type:'win',key:'chat:a'},{id:'b',type:'win',key:'chat:b'},pmA,pmB]};
+  c.stGroupOf=n=>({id:n.id==='a'?'pj:PGA':'pj:Research'});
+  c.stOpen=(key,at)=>{opened.push({key,...at});pmB.managerBeside=at.managerBeside;pmB.small=false;return pmB;};
+  c.stMini=(node,on)=>{node.small=on;folded.push({id:node.id,on});};
+  c.stFocus=id=>focused.push(id);
+  c.toast=message=>assert.fail(message);
+  await c.pmPanelToggle('b');
+  assert.deepEqual(opened,[{key:'chat:pm-b',managerProject:'Research',win:'b',managerBeside:'b'}]);
+  assert.ok(pmA.screenPin,'first manager remains pinned');
+  await c.pmPanelToggle('b');
+  assert.deepEqual(folded,[{id:'pmB',on:true}]);
+  await c.pmPanelToggle('a');
+  assert.equal(focused.at(-1),'pmA');
+  assert.equal(opened.length,1);
 });

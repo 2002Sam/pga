@@ -65,3 +65,17 @@ test('blank once pulled out on the left is gone: not laid out, not saved, and a 
  assert.doesNotMatch(pages,/ST\.spaceLeft/);
  assert.match(pages,/Math\.max\(0, \(v\.sl \|\| 0\) - \(v\.spaceLeft \|\| 0\)\)/);
 });
+
+test('centered category has room to pan both ways even with a single narrow chat',()=>{
+ const ST={groupSolo:'pj:PGA',nodes:[{id:'one',type:'win',bw:420}]};
+ const c=vm.createContext({ST,stArena:()=>({w:1000,h:700}),stWins:()=>ST.nodes,stKids:()=>[],stGroupHidden:()=>false,stGroupOf:()=>({id:ST.groupSolo}),stRootOf:w=>w,stKnowledgeUnits(){},stFoldPick:()=>({folded:new Set()}),ST_CW:190,ST_MINW:300,ST_PADX:12,ST_GAP:18});
+ vm.runInContext(src.slice(src.indexOf('function stLayout()'),src.indexOf('/* ------------------------------------------------ drawing */')),c);
+ for(const count of [1,3]){
+   while(ST.nodes.length<count) ST.nodes.push({id:String(ST.nodes.length),type:'win',bw:420});
+   const wins=c.stLayout().units.filter(u=>u.kind==='win');
+   const max=ST.span-1000, left=max/2;
+   assert.ok(left>0 && left<max);
+   assert.equal((wins[0].x+wins.at(-1).x+wins.at(-1).w)/2-left,500);
+   for(let i=1;i<wins.length;i++) assert.equal(wins[i].x,wins[i-1].x+wins[i-1].w);
+ }
+});

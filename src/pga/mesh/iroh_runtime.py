@@ -201,12 +201,14 @@ class IrohRuntime:
         peer = self.sync_contacts()[logical_url]
         if not peer.ticket or ticket_id(peer.ticket) != peer.endpoint_id:
             raise ValueError("peer ticket does not match the paired key")
-        if scope == "sync" and self.transport.endpoint.addr().relay_url() is None:
+        if scope == "sync":
             # A NAT-only node may be able to dial its peer but not receive a
             # fresh dial. Keep a scoped return connection available to the peer.
             addr, key = self.transport._ticket_endpoint(peer.ticket)
             now = asyncio.get_running_loop().time()
-            scopes = ("http", "exec-session") if peer.allow_workspace else ("http",)
+            scopes = ["http"] if self.transport.endpoint.addr().relay_url() is None else []
+            if peer.allow_workspace:
+                scopes.append("exec-session")
             for role in scopes:
                 pair = (key, role)
                 if now >= self.return_attempts.get(pair, 0):

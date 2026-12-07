@@ -5,10 +5,10 @@ import vm from 'node:vm';
 
 const source=fs.readFileSync(new URL('../src/pga/web/app-dispatch.js',import.meta.url),'utf8');
 const board=source.slice(source.indexOf('S.taskTurns = {};'),source.indexOf('function boards()'));
-const timerStart=source.indexOf('setInterval(() => { const key = S.chat, visible');
+const timerStart=source.indexOf('function pollDispatchBoard(');
 const timer=source.slice(timerStart,source.indexOf('\n\ndocument.addEventListener("click"',timerStart));
 function setup(api){
- const intervals=[],c={S:{uid:'u',chat:'parent',view:'chats',chatDispatch:{},dispatchLive:{},taskTurns:{}},renderChat(){},api,setInterval:(fn,ms)=>intervals.push({fn,ms})};
+ const intervals=[],c={S:{uid:'u',chat:'parent',view:'chats',chatDispatch:{},dispatchLive:{},taskTurns:{}},loadChatRender(){},api,setInterval:(fn,ms)=>intervals.push({fn,ms})};
  vm.createContext(c);vm.runInContext(board+'\n'+timer,c);return {c,intervals};
 }
 const work = () => ({key:'task',turns:[{role:'user',text:'prompt'},{role:'agent',text:'old'},{role:'user',text:'followup'},{role:'agent',text:'latest'}]});

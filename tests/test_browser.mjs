@@ -7,7 +7,7 @@ const source = fs.readFileSync(new URL('../src/pga/web/app-browser.js', import.m
 function harness(native = true) {
   const messages = [], opened = [], reads = [], toasts = [], frames = [], observed = new Set();
   let uuid = 0, modal = false;
-  const document = { hidden: false, activeElement: null, listeners: {}, addEventListener(k, f) { this.listeners[k] = f; }, querySelector: () => modal ? {} : null };
+  const document = { hidden: false, activeElement: null, getElementById: () => null, listeners: {}, addEventListener(k, f) { this.listeners[k] = f; }, querySelector: () => modal ? {} : null };
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.hidden = false; this.value = ''; }
     append(...nodes) { this.children.push(...nodes); }
@@ -43,8 +43,12 @@ test('addresses are normalized and privileged schemes or embedded passwords are 
   for (const url of ['', 'javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hello', 'pga://app/', 'https://me:secret@example.com/', 'not a url']) assert.equal(ctx.fpBrowserURL(url), null, url);
 });
 test('native viewport enables stage wheel forwarding only while the canvas is active',()=>{
-  const h=harness();h.ctx.S.view='stage';h.ctx.openPgaBrowser('https://example.com/');h.flush();
+  const h=harness(), arena={scrollWidth:1600, clientWidth:800};
+  h.document.getElementById=id=>id==='starena'?arena:null;
+  h.ctx.S.view='stage';h.ctx.openPgaBrowser('https://example.com/');h.flush();
   assert.equal(h.messages.at(-1).stageWheel,true);
+  assert.equal(h.messages.at(-1).stageHorizontalWheel,true);
+  arena.scrollWidth=800;h.ctx.fpBrowserSync();h.flush();assert.equal(h.messages.at(-1).stageHorizontalWheel,false);
   h.ctx.S.view='chats';h.ctx.fpBrowserSync();h.flush();assert.equal(h.messages.at(-1).stageWheel,false);
 });
 test('new page waits for an address; navigating creates a native slot and duplicate URLs select the same tab', () => {
@@ -103,10 +107,10 @@ test('browser-only builds preserve the existing reader without sending native me
   h.ctx.openPgaBrowser('example.com'); assert.deepEqual(h.reads, [['https://example.com/', 'user']]);
   assert.equal(h.messages.length, 0); assert.equal(h.ctx.FILE_PANEL.entries.size, 0);
 });
-test('new-window links become another PGA tab; malformed navigation never goes to the native bridge', () => {
+test('new-window links leave the legacy panel for a new page; malformed navigation never goes to the native bridge', () => {
   const h = harness(), en = h.ctx.openPgaBrowser('https://example.com'); h.flush();
   h.ctx.window.pgaBrowserState({ id: en.id, open: 'https://example.com/next' }); h.flush();
-  assert.equal(h.ctx.FILE_PANEL.entries.size, 2); assert.equal(h.opened.length, 0);
+  assert.equal(h.ctx.FILE_PANEL.entries.size, 1); assert.deepEqual(h.reads, [['https://example.com/next', 'user', false, null]]);
   const count = h.messages.length; assert.equal(h.ctx.fpBrowserNavigate(en, 'file:///tmp/private'), false); h.flush();
   assert.equal(h.messages.length, count);
 });

@@ -141,3 +141,20 @@ test('quota summary is rendered directly in the composer control',()=>{
  const {c}=inlineContext(); c.modelUsageCache().ranking=[{agent:'codex',quota:{remaining:.72}}];
  assert.match(c.inlineModelUsage('chat'),/data-inline-quota-summary>剩余 72%/);
 });
+
+test('Neon shows Gemini plan windows separately from zero account credits', () => {
+ const {c} = inlineContext();
+ const cache = {ranking:[{agent:'antigravity', has_account_quota:true, quota:{source:'observed', remaining:.5}}],
+   accounts:{antigravity:{data:{credits:0, groups:[
+     {name:'Gemini Models', buckets:[{window:'weekly',remaining:.96},{window:'5h',remaining:.97}]},
+     {name:'Claude and GPT models', buckets:[{window:'5h',remaining:1}]},
+   ]}}}};
+ for (const model of ['gemini-4-neon-high','gemini-pro-orchestrator-neon']) {
+   const label = c.inlineQuotaText(cache,'antigravity',Date.now(),model);
+   assert.match(label,/每周剩余 96%/);
+   assert.match(label,/5小时剩余 97%/);
+   assert.match(label,/AI 点数 0/);
+   assert.doesNotMatch(label,/100%|已耗尽|未知/);
+ }
+ assert.match(c.inlineUsageContent(cache,'antigravity','claude-opus'),/Claude and GPT models/);
+});

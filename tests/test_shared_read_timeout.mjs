@@ -26,3 +26,18 @@ test('an invalidated old request cannot delete the fresh shared cache on failure
  assert.equal(cache.get(path),fresh);assert.equal(pending.length,2);
  pending[1].resolve({ok:true,text:async()=>'{"agents":[]}'});await fresh;
 });
+
+test('file views and stat checks preserve shared reads while file saves invalidate them',async()=>{
+ const requests=[];
+ const c={window:{},location:{origin:'http://local'},AbortController,setTimeout,clearTimeout,
+   fetch:async path=>{requests.push(path);return {ok:true,text:async()=>'[]'};}};
+ c.window.top=c.window;
+ vm.runInNewContext(core.slice(core.indexOf('const SHARED_GET'),core.indexOf('function localFileLink(')),c);
+ const forest='/v1/users/demo/forest', file='/v1/users/demo/files/';
+ const first=await c.api(forest);
+ for(const action of ['view','stat','stat'])await c.api(file+action,{body:{path:'notes.md'}});
+ assert.equal(await c.api(forest),first);
+ await c.api(file+'save',{body:{path:'notes.md',text:'updated'}});
+ assert.notEqual(await c.api(forest),first);
+ assert.equal(requests.filter(path=>path===forest).length,2);
+});

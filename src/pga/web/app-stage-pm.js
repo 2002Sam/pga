@@ -15,7 +15,7 @@ function stPmInit(saved) {
   const current = managers.find(w => w.managerProject === name) || managers[0];
   for (const m of managers) {
     m.mini = false;
-    m.small = old?.shut || m !== current;
+    if (!m.screenPin) m.small = old?.shut || m !== current;
     if (!m.bw) m.bw = stHalfWidth();
   }
   if (current) { ST.pmCat = "pj:" + current.managerProject; stPmActivate(current); }
@@ -63,22 +63,25 @@ function stPmProbe(a = $("#starena")) {
   const width = a.clientWidth, max = Math.max(0, a.scrollWidth - width);
   return max ? a.scrollLeft + width * Math.min(1, a.scrollLeft / max) : 0;
 }
-function stPmUser() { ST.pmUserAt = performance.now(); }
+function stPmUser() {
+  ST.pmUserAt = performance.now();
+  ST.pinPanLayout = ST.chatPinLayoutKey;
+}
 function stPmScrolled() {
   if (performance.now() - (ST.pmUserAt || 0) > 700) return;
-  const id = stPmAt(stPmProbe());
+  const id = stPmName(ST.groupSolo) ? ST.groupSolo : stPmAt(stPmProbe());
   if (id && id !== ST.pmCat) { ST.pmCat = id; stPmButton(); }
 }
 function stPmRestored() {
   // Page snapshots restore the viewport after the initial stage render.
-  const id = stPmAt(stPmProbe());
+  const id = stPmName(ST.groupSolo) ? ST.groupSolo : stPmAt(stPmProbe());
   if (id) ST.pmCat = id;
   ST.pmUserAt = 0;
   stPmButton();
 }
 function stPmFollow(w) {
-  if (!w || w.type !== "win" || w.mini) return;
-  const id = stPmIsManager(w) ? "pj:" + w.managerProject : stGroupOf(w)?.id;
+  if (!w || w.type !== "win" || w.mini || (w.screenPin && ST.groupSolo)) return;
+  const id = stPmName(ST.groupSolo) ? ST.groupSolo : (stPmIsManager(w) ? "pj:" + w.managerProject : stGroupOf(w)?.id);
   ST.pmUserAt = 0;
   if (stPmName(id)) { ST.pmCat = id; stPmButton(); }
 }
@@ -92,7 +95,8 @@ function stPmCats() {
 }
 function stPmRendered() {
   const cats = stPmCats();
-  if (!cats.some(g => g.id === ST.pmCat)) {
+  if (stPmName(ST.groupSolo)) ST.pmCat = ST.groupSolo;
+  else if (!cats.some(g => g.id === ST.pmCat)) {
     const focused = ST.nodes.find(w => w.id === ST.focus);
     ST.pmCat = stGroupOf(focused || {})?.id;
     if (!stPmName(ST.pmCat)) ST.pmCat = stPmAt(stPmProbe()) || cats[0]?.id || null;
@@ -150,46 +154,14 @@ async function stPmSwitchProject(name, fromId) {
   const origin = fromId
     ? ST.nodes.find(n => n.id === fromId && stPmIsManager(n))
     : ST.nodes.find(n => n.id === ST.focus && stPmIsManager(n));
-  if (origin?.screenPin && !ST.pinLayerCollapsed && !origin.small && !origin.mini && !origin.managerParked) {
-    if (origin.managerProject === name) {
-      stFocus(origin.id);
-      return;
-    }
-    const current = window.pmBeginManagerOpen?.();
-    const existingNode = ST.nodes.find(n => n.type === 'win' && n.managerProject === name && n.key?.startsWith('chat:pm-'));
-    let key = existingNode?.key;
-    if (!key) {
-      try {
-        const resolved = await window.pmResolveManager(name);
-        if ((current && !current()) || S.view !== 'stage' || !ST.pmProjectTargets?.has(name)) return;
-        key = resolved?.manager;
-      } catch (err) {
-        if (!current || current()) toast(err.message);
-        return;
-      }
-      if (!key?.startsWith('chat:pm-')) {
-        toast(L('未找到这个分类的管理员', 'No manager found for this category'));
-        return;
-      }
-      if (!ST.nodes.includes(origin) || !origin.screenPin || ST.pinLayerCollapsed || origin.small || origin.mini || origin.managerParked) return;
-    }
-    const rect = origin.el.getBoundingClientRect();
-    const arenaRect = $('#starena').getBoundingClientRect();
-    const pinnedFrom = {
-      screenPin: {...origin.screenPin, moved:true, x:rect.left - arenaRect.left, y:rect.top - arenaRect.top},
-      ord: origin.ord,
-      bw: origin.bw,
-      overviewOrder: origin.overviewOrder,
-    };
-    stPmPark(origin);
-    return stOpen(key, {managerProject: name, pinnedFrom});
-  }
-  if (existing?.screenPin && !ST.pinLayerCollapsed) {
-    if (!origin || existing === origin) { stFocus(existing.id); return; }
-    const rect = origin.el.getBoundingClientRect(), arenaRect = $('#starena').getBoundingClientRect();
-    Object.assign(existing.screenPin, {moved:true, x:rect.left - arenaRect.left, y:rect.top - arenaRect.top});
-    stFocus(existing.id); stPinPlace($('#starena')); stSave();
-    return;
+  const fixed = origin?.screenPin && !origin.small && !origin.mini && !origin.managerParked ? origin : existing?.screenPin ? existing : null;
+  if (fixed && !ST.pinLayerCollapsed) {
+    const category = 'pj:' + name;
+    if (ST.groupSolo !== category) stGroupToggle(category, true);
+    const pageX = ST.pos?.get(source?.id)?.pinPageX;
+    if (Number.isFinite(pageX)) stScrollTo(pageX);
+    if (fixed !== origin) stFocus(fixed.id);
+    return fixed;
   }
   const arena = $("#starena");
   const originPos = origin && ST.pos?.get(origin.id);

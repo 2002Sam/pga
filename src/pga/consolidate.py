@@ -473,7 +473,7 @@ def undo(rt: "Runtime", user: User, eid: str, now: datetime | None = None) -> di
 STRUCT_SYSTEM = """You look at how a person's AI conversations are filed in folders (projects) and propose a tidier top level.
 Each folder: name | how many conversations | last used | the topics of their world tree its conversations sit under (with counts) | a few
 titles. Folders marked [own] were made by the person: never merge them away (they may be merged INTO, and renamed only if their
-name is clearly wrong). "日常对话" is the catch-all: leave it. Below the table, pairs of folders whose conversations sit under the
+name is clearly wrong). "默认" is the catch-all: leave it. Below the table, pairs of folders whose conversations sit under the
 same world-tree topics are listed: those are the best candidates to merge. Propose only changes that are clearly better:
 - merge: several small or overlapping folders into one broader folder (an existing one, or a new name in 2-6 words)
 - rename: a folder whose name does not say what is in it (the topics column says what is in it)

@@ -166,9 +166,30 @@ def test_agent_test_passes_selected_model_and_effort_without_creating_a_chat(mon
     task = seen[0]
     assert result["ok"] and result["status"] == "SUCCEEDED" and result["reply"] == "2 + 2 = 4."
     assert result["model"] == "model-exact" and result["model_confirmed"] is True and result["effort"] == "high"
-    assert task.meta == {"model": "model-exact", "effort": "high"}
+    assert task.meta == {"model": "model-exact", "effort": "high", "lock_model": True, "lock_effort": True}
     assert abs(task.timeout_s - 12) < 0.01 and task.max_turns == 1 and task.permissions == "read_only"
     assert task.workspace is None and "conversation" not in task.meta
+
+
+def test_model_picker_keeps_astra_under_quota_pressure(monkeypatch, session_factory, policy, provider, backend):
+    from types import SimpleNamespace
+    from pga.agents import AgentResult
+    from pga.agents.adapters import CodexLocal
+
+    adapter = CodexLocal("codex", {"quota": {"source": "codex_sessions"}})
+    monkeypatch.setattr(adapter, "available", lambda: (True, "ready"))
+    monkeypatch.setattr("pga.agents.quota.codex_account_quota", lambda *args: SimpleNamespace(
+        pace={"cap": "low", "boost": False}, exhausted=False))
+    monkeypatch.setattr("pga.agents.options.options", lambda *args: {"models": [
+        {"id": mid, "efforts": [{"id": "low"}]} for mid in ("gpt-6.2-astra", "gpt-6-luna")
+    ]})
+    def answer(task):
+        return AgentResult(ok=True, text="4", model=task.meta["model"], data={"effort": task.meta["effort"]})
+    monkeypatch.setattr(adapter, "_run", answer)
+    client, name = _agent_test_client(monkeypatch, session_factory, policy, provider, backend, adapter, agent="codex")
+    with client:
+        result = client.post("/v1/agents/test", json={"agent": name, "model": "gpt-6.2-astra", "effort": "low"}).json()
+    assert result["ok"] and result["model_confirmed"] and result["model"] == "gpt-6.2-astra"
 
 
 def test_agent_test_treats_empty_model_and_effort_as_default_and_resolves_llm_model(monkeypatch, session_factory, policy, provider, backend):

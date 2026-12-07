@@ -161,16 +161,15 @@ function stStat() {                                  // page id and conversation
   for (const w of stWins()) if (w.key && out.has(w.id)) out.set(w.key, out.get(w.id));
   return out;
 }
-function stTalkOrder(wins, recent) {               // Most recent conversation is #1 independently in each project.
-  const t = (w) => w.runAt || Date.parse(recent?.get(w.key)?.last || "") || 0;
-  const out = new Map(), counts = new Map();
-  wins.filter((w) => w.key && !w.pad && !w.memo && !w.knowledge && t(w)).sort((a, b) => t(b) - t(a)).forEach((w) => {
-    const group = stGroupOf(w)?.id || "ungrouped";
-    const seq = (counts.get(group) || 0) + 1;
-    counts.set(group, seq);
-    out.set(w.id, { seq, at: t(w) });
-  });
-  return out;
+function stTalkOrder(wins, recent) {
+  const ranked = [];
+  for (const w of wins) {
+    if (!w.key || w.pad || w.memo || w.knowledge || w.file) continue;
+    const at = Math.max(w.runAt || 0, w.completedAt || 0, Date.parse(recent?.get(w.key)?.last || "") || 0);
+    if (at) ranked.push({id:w.id, at});
+  }
+  ranked.sort((a, b) => b.at - a.at);
+  return new Map(ranked.map(({id, at}, i) => [id, {seq:i + 1, at}]));
 }
 window.stTalkOrder = stTalkOrder;
 const stLastAsk = (n) => { try { const ms = n.el?.querySelector("iframe")?.contentDocument?.querySelectorAll("#cdlgIn .cmsg.me"); const x = ms?.[ms.length - 1]; return x ? (x.querySelector(".md, .body, .text, .ct")?.innerText || x.innerText || "").trim() : ""; } catch { return ""; } };   // the last thing you asked there
@@ -219,6 +218,14 @@ function stNormalizeStageNodes(nodes, focusId) {
   const wasCanonical = new WeakMap();
   for (const n of nodes) {
     if (!n || typeof n !== "object") continue;
+    if (n.managerProject === "日常对话") {
+      n.managerProject = "默认";
+      changed = true;
+    }
+    if (n.creationGroup?.id === "pj:日常对话") {
+      n.creationGroup = {...n.creationGroup, id:"pj:默认", name:"默认"};
+      changed = true;
+    }
     if (n.key && (n.type === "win" || n.type === "conv")) {
       const canonical = stCanonicalChatKey(n.key);
       wasCanonical.set(n, n.key === canonical);
@@ -716,14 +723,16 @@ const stGroupRaw = (w, depth = 0) => {
     const source = ST.nodes.find(n => n.key === w.knowledgeSource && !n.knowledge);
     if (source) return stGroupRaw(source, depth + 1);
   }
-  if (w?.key?.startsWith('chat:free-') && pjUnassigned(w.key)) return null;
   const ws = stWs(w);
   const up = w?.par && depth < 12 ? ST.nodes.find((x) => x.id === w.par) : null;          // a branch stands in its parent's group (it is drawn under it, so it cannot make a group of its own)
   if (up && up !== w) return stGroupRaw(up, depth + 1);
   if (!w || w.pad || w.memo || w.knowledge || !w.key || typeof pjName !== "function") return ws ? { id: "ws:" + w.ws, name: ws.name, c: ws.c } : w?.creationGroup || null;
   const assigned = typeof PJ !== "undefined" ? PJ.catalog?.of?.[typeof pjCanonical === "function" ? pjCanonical(w.key) : w.key] : null;
-  if (!assigned && w.creationGroup) return w.creationGroup;
-  const n = w.managerProject || assigned || pjName(pjRecentByKey(w.key) || (w.from && pjRecentByKey(w.from)) || {});   // a copy: with what it was copied from
+  if (!w.managerProject && !assigned && w.creationGroup && !w.key.startsWith("chat:free-")) {
+    return w.creationGroup.id === "pj:日常对话" ? {...w.creationGroup, id:"pj:默认", name:"默认"} : w.creationGroup;
+  }
+  const project = w.managerProject || assigned || (w.key.startsWith("chat:free-") ? "默认" : "") || pjName(pjRecentByKey(w.key) || (w.from && pjRecentByKey(w.from)) || {});   // a copy: with what it was copied from
+  const n = project === "日常对话" ? "默认" : project;
   return { id: "pj:" + n, name: n.split("/").filter(Boolean).pop() || n, c: `hsl(${hueOf(n)} 62% 60%)` };
 };
 const stGroupOf = w => {
@@ -752,8 +761,8 @@ function stGroupPalette(groups, visible) {
   }
   const hues=new Map(), distance=(a,b)=>Math.min(Math.abs(a-b),360-Math.abs(a-b));
   // Warm daily conversations and cool research stay recognisably different.
-  const preferred=g=>g.name==='日常对话'?30:g.name==='论文思考'?210:((hueOf(g.id)%360)+360)%360;
-  const ordered=[...byId.values()].sort((a,b)=>Number(['日常对话','论文思考'].includes(b.name))-Number(['日常对话','论文思考'].includes(a.name)));
+  const preferred=g=>g.name==='默认'?30:g.name==='论文思考'?210:((hueOf(g.id)%360)+360)%360;
+  const ordered=[...byId.values()].sort((a,b)=>Number(['默认','论文思考'].includes(b.name))-Number(['默认','论文思考'].includes(a.name)));
   for(const g of ordered){
     const used=[...neighbors.get(g.id)].filter(id=>hues.has(id)).map(id=>hues.get(id));
     const score=h=>used.length?Math.min(...used.map(x=>distance(x,h))):180;
@@ -773,15 +782,17 @@ function stGroupColors() {
 }
 window.stGroupOf = stGroupOf;
 function stGroupHidden(w) {
+  if (ST.groupSolo && w.displayGroups?.includes(ST.groupSolo)) return false;
   const id = stGroupOf(w)?.id;
   return !!(ST.groupFold?.[id] || (ST.groupSolo && id !== ST.groupSolo));
 }
 function stGroupToggle(id, solo) {
-  if (!solo || (ST.groupSolo && ST.groupSolo !== id)) return;
+  if (!solo) return;
   const arena = $("#starena");
   if (!ST.groupSolo) ST.beforeSoloScroll = arena?.scrollLeft || 0;
   ST.groupSolo = ST.groupSolo === id ? null : id;
   stRender();
+  if (ST.groupSolo && ST.chatPinLayoutKey && ST.units.some(u => u.pinPageX != null)) return;
   if (arena) arena.scrollLeft = ST.groupSolo ? Math.max(0, (ST.span - arena.clientWidth) / 2) : ST.beforeSoloScroll || 0;
 }
 document.addEventListener('click', e => {
@@ -798,7 +809,7 @@ function stGroupGather() {
   if (ST.mapMode === "time") return ST.timeManualOrder ? false : stTimeSort();
   const ws = stWins(), first = new Map(), at = new Map();
   // Where a category stands is where its first page stands; a branch (made with order 0, it stands by its page anyway) does not pull it forward.
-  ws.forEach((w, i) => { const g = stGroupOf(w)?.id || w.id; if (!w.par && !(w.managerProject && w.screenPin) && !first.has(g)) first.set(g, i); });
+  ws.forEach((w, i) => { const g = stGroupOf(w)?.id || w.id; if (!w.par && !w.screenPin && !first.has(g)) first.set(g, i); });
   ws.forEach((w, i) => at.set(w, first.get(stGroupOf(w)?.id || w.id) ?? i));
   let moved = false;
   // Pin the manager first within its category; preserve the order of ordinary conversations.
@@ -814,12 +825,11 @@ function stTimeSort() {                              // Every page follows its o
 }
 // Explicitly opened managers follow their source in both category and time order.
 function stManagerBesideOrder(wins, original = wins) {
-  const pinned = original.map((w, slot) => ((w.managerProject && w.screenPin)
-    || (ST.mapMode !== 'time' && w.key?.startsWith('chat:free-') && !stGroupOf(w))) ? {w, slot} : null).filter(Boolean);
+  const pinned = original.map((w, slot) => w.screenPin ? {w, slot} : null).filter(Boolean);
   const pinnedSet = new Set(pinned.map(p => p.w));
   for (const manager of wins.filter(w => w.managerProject && w.managerBeside && !pinnedSet.has(w))) {
     const source = wins.find(w => w.id === manager.managerBeside && w !== manager && !w.managerProject);
-    if (!source || stGroupOf(source)?.id !== stGroupOf(manager)?.id) { delete manager.managerBeside; continue; }
+    if (!source || (source.continueBeside !== manager.id && stGroupOf(source)?.id !== stGroupOf(manager)?.id)) { delete manager.managerBeside; continue; }
     wins.splice(wins.indexOf(manager), 1);
     wins.splice(wins.indexOf(source), 0, manager);
   }
@@ -877,16 +887,37 @@ function stLayout() {
   // Persistent wires are hidden; use the full arena height for conversations.
   for (const w of all) { if (w.par && !ids.has(w.par)) delete w.par; if (w.kids) { w.kids = w.kids.filter((id) => ids.has(id)); if (!w.kids.length) { delete w.kids; delete w.sel; delete w.kw; } } }   // a branch whose parent went: a page of its own
   const byTime = ST.mapMode === "time";
-  const wins = all.filter((w) => (!w.screenPin || w.small) && !w.mini && (byTime ? !w.branchDocked : (!w.par || w.tidyLinear) && !(typeof stTidyHidden === 'function' && stTidyHidden(w))));
+  // A selected branch can appear on its own in a second category while keeping its parent.
+  const inserted = new Set(ST.groupSolo
+    ? all.filter(w => w.displayGroups?.includes(ST.groupSolo) && stGroupOf(w)?.id !== ST.groupSolo)
+    : []);
+  const wins = all.filter(w => {
+    if (w.mini) return false;
+    if (inserted.has(w)) return true;
+    if (byTime) return !w.branchDocked;
+    return (!w.par || w.tidyLinear || w.screenPin) && !(typeof stTidyHidden === 'function' && stTidyHidden(w));
+  });
   ST.nodes = ST.nodes.filter((n) => !n.rail || ids.has(n.win));                                   // a wire from the history column goes with its window
   for (const n of ST.nodes) if (n.type !== "win" && n.win && !ids.has(n.win)) n.win = null;       // its window is gone: unwired
   for (const w of wins) if (w.links) w.links = w.links.filter((l) => ids.has(l.from) && l.from !== w.id);
   const shelf = ST.nodes.filter((n) => n.type !== "win" && !n.win && !n.rail && !stDock(n));
   const units = [];                                 // 所有对话 is a sidebar outside the stage: the stage itself moves over for it
   if (shelf.length) units.push({ kind: "shelf", nodes: shelf, w: ST_CW, open: true });
-  for (const w of wins) { const col = ST.nodes.filter((n) => n.win === w.id && !n.rail && !stDock(n)); units.push({ kind: "col", win: w, nodes: col, w: ST_CW, open: true, hide: !col.length }); units.push({ kind: "win", win: w, w: Math.max(w.tidyMarked || w.tidyDocument ? 1 : ST_MINW, w.bw || ST_MINW), open: true, flex: !w.bw && !w.big });
-    for (let p = w, kids = byTime ? [] : stKids(w).filter(k => !k.screenPin && !k.tidyLinear); kids.length && !p.kidsCollapsed; p = kids.find((k) => k.id === p.sel) || kids[0], kids = stKids(p).filter(k => !k.screenPin && !k.tidyLinear))   // its branches, one above another; then the branches of the one you chose
-      units.push(...stBranchUnits(p, kids)); }
+  for (const w of wins) {
+    // A pinned parent has no scrolling column of its own. Its branches still do.
+    if (!w.screenPin || w.small) {
+      const col = ST.nodes.filter(n => n.win === w.id && !n.rail && !stDock(n));
+      units.push({kind:'col', win:w, nodes:col, w:ST_CW, open:true, hide:!col.length});
+      units.push({kind:'win', win:w, w:Math.max(w.tidyMarked || w.tidyDocument ? 1 : ST_MINW, w.bw || ST_MINW), open:true, flex:!w.bw && !w.big});
+    }
+    if (byTime || inserted.has(w)) continue;
+    for (let parent = w; !parent.kidsCollapsed;) {
+      const children = stKids(parent).filter(k => !k.screenPin && !k.tidyLinear && !inserted.has(k));
+      if (!children.length) break;
+      units.push(...stBranchUnits(parent, children));
+      parent = children.find(k => k.id === parent.sel) || children[0];
+    }
+  }
   if (!byTime && !all.some(n => n.overviewOrder != null)) stKnowledgeUnits(units);
   for (const memo of all.filter(n=>!byTime && n.memoSource)) {
     const target=units.find(u=>u.kind==='win'&&u.win.key===memo.memoSource || u.kind==='stack'&&u.wins.some(w=>w.key===memo.memoSource));
@@ -904,7 +935,7 @@ function stLayout() {
   for (const u of units) if (u.win ? stGroupHidden(u.win) : u.par ? stGroupHidden(u.par) : !!ST.groupSolo) u.hide = true;
   const folded = (ST.folded = stFoldPick().folded);
   for (const w of wins) if (w.small) folded.add(w.id);
-  for (const u of units) if (folded.has(byTime || u.win?.tidyLinear ? u.win?.id : stRootOf(u.win || u.par)?.id)) { if (u.kind === "win") { u.line = true; u.flex = false; } else u.hide = true; }
+  for (const u of units) if (folded.has(byTime || u.win?.tidyLinear || inserted.has(u.win) ? u.win?.id : stRootOf(u.win || u.par)?.id)) { if (u.kind === "win") { u.line = true; u.flex = false; } else u.hide = true; }
   for (let i = 0; i < units.length; i++) { const u = units[i]; if (byTime || !u.line || u.hide) continue;   // A run of folded pages: one unit of thin lines.
     let j = i + 1; const wins = [u.win]; for (; j < units.length; j++) { const v = units[j]; if (v.hide) continue; if (!v.line || (stGroupOf(v.win)?.id || "") !== (stGroupOf(u.win)?.id || "")) break; wins.push(v.win); v.hide = true; v.merged = true; }
     units[i] = { kind: "lines", wins, w: wins.length * ST_LINE + (wins.length - 1) * (ST.groupSolo ? 0 : 4), open: true }; }
@@ -956,7 +987,7 @@ function stLayout() {
   // Exact requested width, including when restoring a wider window to the default size.
   for (const u of units) if ((u.kind === "win" && u.win.big && !u.win.small) || (u.kind === "stack" && u.wins.some(n => n.big && !n.small))) {
     const enlarged = u.kind === "win" ? u.win : u.wins.find(n => n.big && !n.small);
-    u.w = enlarged.fullscreen ? room : Math.min(room, enlarged.bigWidth || Math.round(A.w * 0.5));
+    u.w = enlarged.fullscreen ? room : Math.min(room, enlarged.bigWidth || Math.round(A.w * stDoubleClickRatio(enlarged)));
   }
   const flex = units.filter((u) => u.kind === "win" && u.open && !u.hide && u.flex);
   for (const u of flex) u.w = Math.min(room, Math.max(ST_MINW, Math.min(ST_WW, room)));
@@ -976,11 +1007,33 @@ function stLayout() {
   const edgeSpace = Math.ceil((compact || typeof innerWidth !== "number" ? A.w : innerWidth) / 2);
   ST.edgeSpace = edgeSpace;
   let x = ST_PADX + edgeSpace + off + lead;
-  let run = null;
-  for (const u of units) { if (u.hide) continue; if (u.open) { u.x = x; x += u.w + ST_GAP; run = null; continue; }
+  const pinLayout = typeof stChatPinLayout === 'function' ? stChatPinLayout(all, A.w) : null;
+  let slot = 0, pageX = x, singleSide = false, run = null;
+  const visible = units.filter(u => !u.hide);
+  for (const u of pinLayout?.slots.length ? stPinColumns(visible, pinLayout.slots) : visible) {
+    if (u.pinWidth != null) {
+      if (!slot) pageX = x;
+      const [left, right] = pinLayout.slots[slot];
+      const inset = right <= pinLayout.x ? right - u.pinWidth : left;
+      u.x = singleSide ? x : pageX + inset;
+      u.pinPageX = u.x - inset;
+      let end = u.x + u.w;
+      for (const marker of u.pinTail || []) {
+        marker.x = end + ST_GAP;
+        end = marker.x + marker.w;
+      }
+      singleSide = pinLayout.slots.length === 1;
+      x = singleSide ? end + ST_GAP : slot === 0 ? pageX + pinLayout.slots[1][0] : pageX + A.w;
+      slot = (slot + 1) % pinLayout.slots.length;
+      run = null;
+      continue;
+    }
+    slot = 0; singleSide = false;
+    if (u.open) { u.x = x; x += u.w + ST_GAP; run = null; continue; }
     if (!run) { run = { x, tabs: [] }; x += ST_TAB + ST_GAP; } u.x = run.x; u.run = run; }
   ST.span = ST_PADX * 2 + edgeSpace * 2 + (compact ? free : off) + width() + lead;             // how far the row reaches: the stage scrolls to it
-  return { units, A, off };
+  if (pinLayout?.slots.length) ST.span = Math.max(ST.span, x + edgeSpace);
+  return { units, A, off, pinLayout };
 }
 
 /* ------------------------------------------------ drawing */
@@ -1016,12 +1069,13 @@ function stCardHtml(n) {
 function stGrow(w) {                               // the stage reaches as far as the row (further while a page is carried past its end)
   const x = Math.max(w || 0, ST.span || 0, ST.spaceRight || 0);
   for (const id of ["stnodes", "stbars", "stwires"]) { const e = document.getElementById(id); if (e) e.style.width = Math.ceil(x) + "px"; }
+  if (typeof fpActive === "function" && fpActive()?.browser) fpBrowserSync();
 }
 // Evict only page views; conversation data and server-side runs remain intact.
 function stLimitPages(limit = 99) {
   limit = Math.max(1, Math.min(99, limit));
   // Explicit global tidy keeps every folded view recoverable on this page.
-  const pages = stWins().filter(w => !w.tidyLinear && !w.pad && !w.memo && !w.knowledge && !w.file && !w.managerProject && !w.key?.startsWith("chat:pm-"));
+  const pages = stWins().filter(w => !w.screenPin && !w.tidyLinear && !w.pad && !w.memo && !w.knowledge && !w.file && !w.managerProject && !w.key?.startsWith("chat:pm-"));
   const groupOf = w => (typeof stGroupOf === "function" ? stGroupOf(w)?.id : null) || "ungrouped";
   const time = w => Math.max(w.lastUsedAt || 0, w.openedAt || 0, w.runAt || 0, w.completedAt || 0);
   const groups = new Map(), gone = new Set();
@@ -1658,7 +1712,7 @@ function stRender() {
   if (reorder && anchor && stWins().find(n => !n.small && !n.mini && !n.screenPin)?.id === anchor.id) {
     ST.sortLead = Math.max(ST.sortLead || 0, anchor.dx - ST_PADX - Math.ceil(innerWidth / 2));
   }
-  const { units, A } = stLayout(), keep = new Set(ST.nodes.map((n) => n.id)), held = ST.drag?.n;
+  const { units, A, pinLayout } = stLayout(), keep = new Set(ST.nodes.map((n) => n.id)), held = ST.drag?.n;
   const activeManagers = ST.nodes.filter(n => n.type === 'win' && n.managerProject && !n.managerParked && !n.small && !n.mini);
   const elements = new Map();
   for (const element of box.querySelectorAll(":scope > .stnode")) {
@@ -1716,16 +1770,16 @@ function stRender() {
       const wy = 2, mh = A.h - wy; e.classList.remove("stkid", "stkfold", "sel"); stShortLook(u.win, mh); stMiniLook(e, false);
       place(e, u.x, wy, u.w, mh); e.classList.toggle("focus", u.win.id === ST.focus); stWsLook(e, u.win); stSmallLook(e, u.win);
       e.classList.toggle("hascol", units.some((c) => c.kind === "col" && c.win === u.win && !c.hide && c.open));      // its column covers the input labels
-      pos.set(u.win.id, { x: u.x, y: wy, w: u.w, h: mh }); continue;
+      pos.set(u.win.id, { x: u.x, y: wy, w: u.w, h: mh, pinPageX: u.pinPageX }); continue;
     }
     if (u.kind === "cat") {   // a folded category: its name, upright, and how many pages are in it
       for (const w of u.wins) foldedSlots.set(w.id, {x:u.x, y:8, w:u.w});
       const action = u.g.id.startsWith('pj:') ? L('打开分类管理员', 'Open category manager') : L('展开分类', 'Expand category');
-      barHtml += `<button class="stcatfold" style="left:${u.x}px;top:8px;width:${ST_CATW}px;height:${A.h - 8}px;--wc:${esc(u.g?.c || "var(--line-3)")}" data-stcat="${esc(u.g?.id || "")}" title="${esc(u.g.name + ' · ' + action)}"><span>${esc(u.g?.name || "")}</span><em>${u.wins.length}</em></button>`;
+      barHtml += `<button class="stcatfold" style="left:${u.x}px;top:8px;width:${ST_CATW}px;height:${A.h - 8}px;--wc:${esc(u.g?.c || "var(--line-3)")}${u.pinBarStyle || ''}" data-stcat="${esc(u.g?.id || "")}" title="${esc(u.g.name + ' · ' + action)}"><span>${esc(u.g?.name || "")}</span><em>${u.wins.length}</em></button>`;
       continue;
     }
     if (u.kind === "lines" && !u.hide) { // Category-coloured thin lines; hover for the name, click to open.
-      u.wins.forEach((w, i) => { const x = u.x + i * (ST_LINE + (ST.groupSolo ? 0 : 4)); foldedSlots.set(w.id, {x, y:8, w:ST_LINE}); barHtml += `<button class="stfoldline" style="left:${x}px;top:8px;width:${ST_LINE}px;height:${A.h - 8}px;--wc:${esc(stGroupOf(w)?.c || 'var(--line-3)')}" data-stunfold="${esc(w.id)}" title="${esc((w.file ? w.title : stTitle(w.key)))}" aria-label="${esc(L('打开：', 'Open: ') + (w.file ? w.title : stTitle(w.key)))}"><span class="stline-title">${esc((w.file ? w.title : stTitle(w.key)))}</span></button>`; });
+      u.wins.forEach((w, i) => { const x = u.x + i * (ST_LINE + (ST.groupSolo ? 0 : 4)); foldedSlots.set(w.id, {x, y:8, w:ST_LINE}); barHtml += `<button class="stfoldline" style="left:${x}px;top:8px;width:${ST_LINE}px;height:${A.h - 8}px;--wc:${esc(stGroupOf(w)?.c || 'var(--line-3)')}${u.pinBarStyle || ''}" data-stunfold="${esc(w.id)}" title="${esc((w.file ? w.title : stTitle(w.key)))}" aria-label="${esc(L('打开：', 'Open: ') + (w.file ? w.title : stTitle(w.key)))}"><span class="stline-title">${esc((w.file ? w.title : stTitle(w.key)))}</span></button>`; });
       continue;
     }
     if (u.kind === "lines" || (u.kind === "stack" && u.hide)) continue;
@@ -1740,7 +1794,7 @@ function stRender() {
         e.classList.add("stkid"); e.classList.remove("stkfold"); stKidLook(e, k);
         e.classList.toggle("sel", k === chosen); e.classList.toggle("focus", k.id === ST.focus);
         stWsLook(e, k); stSmallLook(e, k);
-        pos.set(k.id, {x:u.x, y, w:u.w, h, kid:true}); y += h + gap;
+        pos.set(k.id, {x:u.x, y, w:u.w, h, kid:true, pinPageX:u.pinPageX}); y += h + gap;
       });
       continue;
     }
@@ -1780,7 +1834,7 @@ function stRender() {
     }
   }
   // Detached pages stay mounted, but consume no space in the scrolling row.
-  for (const n of stWins().filter(n => n.screenPin && !n.small && !stGroupHidden(n))) {
+  for (const n of stWins().filter(n => stPinLayoutVisible(n))) {
     const e = el(n); n.el = e;
     const w = Math.min(n.screenPin.resizedWidth || n.screenPin.width || n.bw || ST_MINW, A.w);
     place(e, 0, 2, w, A.h - 2, !ST.pinLayerCollapsed);
@@ -1801,7 +1855,7 @@ function stRender() {
     }
     const button = n.el?.querySelector('[data-stw="max"]');
     if (button) {
-      button.title = n.fullscreen ? L("还原（Esc）", "Restore (Esc)") : L("铺满台面，保留顶部导航（双击 50%，三击 90%）", "Fill canvas, keep navigation (double-click: 50%, triple-click: 90%)");
+      button.title = n.fullscreen ? L("还原（Esc）", "Restore (Esc)") : L(`铺满台面，保留顶部导航（双击 ${stDoubleClickRatio(n) * 100}%，三击 90%）`, `Fill canvas, keep navigation (double-click: ${stDoubleClickRatio(n) * 100}%, triple-click: 90%)`);
       button.setAttribute("aria-label", button.title);
       button.setAttribute("aria-pressed", String(!!n.fullscreen));
     }
@@ -1823,6 +1877,14 @@ function stRender() {
   if (moved && !ST.managerPlacing) ST.movedAt = Math.max(ST.movedAt || 0, performance.now() + 280);   // until the .28 s slide has ended
   if (typeof stPmRendered === "function") stPmRendered();
   if (regathered || reorder) stKeepAnchor(anchor);
+  const pinKey = pinLayout?.slots.length ? [pinLayout.node.id, ST.groupSolo || '', A.w, pinLayout.x, pinLayout.w].join('/') : '';
+  if (pinKey && pinKey !== ST.chatPinLayoutKey) {
+    const beside = [anchor?.id, pinLayout.node.screenPin.prev, pinLayout.node.screenPin.next]
+      .map(id => pos.get(id)?.pinPageX).find(Number.isFinite) ?? units.find(u => u.pinPageX != null)?.pinPageX;
+    if (beside != null) stScrollTo(beside);
+  }
+  ST.chatPinLayoutKey = pinKey;
+  window.stPinTrackLayout?.(pinLayout, units, A.w);
   stReorderEnd(reorder, anchor);
   if (ST.drag?.groups && ST.drag.moved && ST.drag.lx != null) stDragTo(ST.drag.lx, ST.drag.ly);   // redrawn mid-drag: preserve the translated positions
   else stWires();
@@ -1915,7 +1977,7 @@ function stScheduleFrameLoads(delay = 100) {
       const f = n.el?.querySelector("iframe") || n.el?.querySelector(".stloading"); if (!f?.isConnected) continue;
       // Use stage geometry: querying inside each offscreen iframe can force its layout.
       const pos = ST.pos?.get(n.id), drawable = (!reader || reader === n.el || n.screenPin) && !n.el.hidden && !n.small && !ST.folded?.has(n.id);
-      const r = !drawable ? null : pos && !n.screenPin && n.el !== reader ? {left:a.left + pos.x - left, right:a.left + pos.x + pos.w - left,
+      const r = !drawable ? null : pos && !n.screenPin && !(ST.pinTrack && pos.pinPageX != null) && n.el !== reader ? {left:a.left + pos.x - left, right:a.left + pos.x + pos.w - left,
         top:a.top + (pos.y || 0), bottom:a.top + (pos.y || 0) + (pos.h ?? a.bottom-a.top),
         width:pos.w, height:pos.h ?? a.bottom-a.top} : f.getBoundingClientRect();
       const visible = drawable && !!(r.width && r.height && r.right > a.left && r.left < a.right && r.bottom > a.top && r.top < a.bottom);
@@ -2141,7 +2203,7 @@ function stHold(f, n) {                          // inside a conversation: press
   doc.addEventListener("pointerdown", (e) => {
     const n = current(); if (!n) return;
     dragged = false; stFocus(n.id);
-    if (n.screenPin && e.button === 0 && !e.shiftKey && !e.target.closest(ST_DBL_SKIP + ", #pmview")) {
+    if (n.screenPin && (!stPinConversation(n) || e.altKey) && e.button === 0 && !e.shiftKey && !e.target.closest(ST_DBL_SKIP + ", #pmview")) {
       stPinDrag(n, e, e.target);
       return;
     }
@@ -2242,7 +2304,7 @@ function stIsCategoryChat(w) {
   return !w.managerProject && !w.key?.startsWith('chat:pm-') && !w.file && !w.pad && !w.memo && !w.knowledge;
 }
 function stCategoryChats(category) {
-  return stWins().filter(w => stIsCategoryChat(w) && stGroupOf(w)?.id === category);
+  return stWins().filter(w => !w.screenPin && stIsCategoryChat(w) && stGroupOf(w)?.id === category);
 }
 function stChatHasMark(w) {
   return !!(stMarks()[w.key]?.mark || stFindMark(w));
@@ -2256,6 +2318,7 @@ function stTidyCategory(category) {
   const readingKeys = new Set(foldAll && typeof S !== 'undefined'
     ? (S.allChats || []).filter(c => c.reading || c.reading_info).map(c => c.key) : []);
   for (const w of stWins()) {
+    if (w.screenPin && stPinConversation(w)) continue;
     if (foldAll && (w.file || w.readingKey || w.readingSource || readingKeys.has(w.key))) {
       documents.push(w);
       continue;
@@ -2585,8 +2648,12 @@ function stWhenIdle() {
 window.stWhenIdle = stWhenIdle;
 function stScrollSettled() {
   clearTimeout(ST.scrollEndTimer);
-  if (ST.navigation || ST.drag || ST.pan || (typeof stShiftMotion !== 'undefined' && stShiftMotion)) {
+  if (ST.navigation || ST.drag || ST.pan || ST.mapDrag?.moved || (typeof stShiftMotion !== 'undefined' && stShiftMotion)) {
     ST.scrollEndTimer = setTimeout(stScrollSettled, 100); return;
+  }
+  if (ST.pinPanLayout && ST.pinPanLayout === ST.chatPinLayoutKey) {
+    ST.pinPanLayout = null;
+    stPinSettle($("#starena"));
   }
   stFrameMotion(false);
   stScheduleFrameLoads(0);
@@ -2596,6 +2663,7 @@ let stScrollFrame = 0;
 function stScheduleScroll(e) {
   if (e?.target && e.target.id !== "starena") return;
   if (S.view !== 'stage') return;
+  if (ST.pinTrack) stPinTrackPaint($("#starena"));
   // This scroll belongs to a completed manager jump, not a user gesture.
   const managerJump = ST.managerScrollLeft;
   delete ST.managerScrollLeft;
@@ -2915,10 +2983,10 @@ function stBringBeside(key, sourceKey) {
   if (!key) return;
   const source = ST.nodes.find(n => n.type === "win" && n.key === sourceKey);
   const n = stOpen(key, source ? {win:source.id, continueRight:!!source.managerProject} : undefined);
-  if (!n || !source || n === source) return n;
+  if (!n || !source || n === source || n.screenPin) return n;
   if (!source.managerProject) {
     // Move the existing node, retaining its iframe, draft, running task and descendants.
-    if (n.par) {
+    if (n.par && !(ST.groupSolo && n.displayGroups?.includes(ST.groupSolo))) {
       const parent = ST.nodes.find(w => w.id === n.par);
       n.from ||= parent?.key;
       if (parent?.sel === n.id) delete parent.sel;
@@ -2933,7 +3001,7 @@ function stBringBeside(key, sourceKey) {
   }
   if (source.screenPin && source.managerProject) {
     const arena = $("#starena"), pos = ST.pos.get(n.id);
-    if (arena && pos) {
+    if (arena && pos && pos.pinPageX == null) {
       const [inset] = stPinViewport(n, arena);
       const left = pos.x - inset - 6;
       if (left < 0) {
@@ -2959,10 +3027,16 @@ function stInsertRight(wins, n, source) {
 }
 function stOpen(key, at) {
   const norm = k => k && typeof unifiedFeedKey === "function" ? unifiedFeedKey(k) : k;
+  const requestedChat = !!key && !at?.project && !at?.managerProject;
   const free = !key && !at?.branchFrom && !at?.project;
   key = free ? pjNewFreeKey() : norm(key);
   let n = key && ST.nodes.find((x) => x.type === "win" && norm(x.key) === key);
   if (n && key && n.key !== key) n.key = key;
+  if (n?.screenPin && stPinConversation(n)) {
+    if (ST.pinLayerCollapsed) stPinLayerToggle();
+    stFocus(n.id, true);
+    return n;
+  }
   const fresh = !n;
   const sourceId = at?.win || (free || !key || at?.project ? stAnchor()?.id || ST.focus : null);
   const by = ST.nodes.find(w => w.type === "win" && w.id === sourceId);
@@ -3021,12 +3095,18 @@ function stOpen(key, at) {
     delete n.managerBeside;
   }
   if (n.managerProject && typeof stPmActivate === "function") stPmActivate(n);
+  const foreignPlacement = ST.groupSolo && requestedChat && !n.managerProject && stGroupOf(n)?.id !== ST.groupSolo;
+  if (foreignPlacement) {
+    // Remember where this window is shown independently of the project used by its chat.
+    n.displayGroups ||= [];
+    if (!n.displayGroups.includes(ST.groupSolo)) n.displayGroups.push(ST.groupSolo);
+  }
   if (right) {
     // A window can itself become the source after it was brought beside another.
     if (by.continueBeside === n.id) delete by.continueBeside;
     for (const other of ST.nodes) if (other.continueBeside === by.id) delete other.continueBeside;
     if (by.managerProject) {
-      if (n.par) {
+      if (n.par && !foreignPlacement) {
         const parent = ST.nodes.find(w => w.id === n.par);
         n.from ||= parent?.key;
         if (parent?.sel === n.id) delete parent.sel;
@@ -3037,8 +3117,11 @@ function stOpen(key, at) {
         sourceArena.clientWidth - sourcePos.w - (n.bw || stHalfWidth()) - 6));
     }
     n.continueBeside = by.id;
-    if (n.par) n.tidyLinear = true;
-    delete n.branchDocked; delete n.small; delete n.screenPin;
+    if (!foreignPlacement) {
+      if (n.par) n.tidyLinear = true;
+      delete n.branchDocked;
+    }
+    delete n.small; delete n.screenPin;
     delete n.big; delete n.fullscreen;
     stInsertRight(stWins().filter(w => w !== n), n, by);
     (ST.stageOpen ||= new Set()).add(by.id);
@@ -3062,6 +3145,7 @@ function stOpen(key, at) {
   }
   const group = stGroupOf(n)?.id;
   if (fresh) { stRecallPage(n); if (group?.startsWith("pj:")) ST.pmTried?.delete(group.slice(3)); }
+  if (n.managerProject && ST.groupSolo && group) ST.groupSolo = group;
   if (group && ST.groupFold) delete ST.groupFold[group];
   if (at?.pending) n.title = L("从这里继续…", "Carrying on…");
   if (anchored && anchor) {
@@ -3103,7 +3187,22 @@ function stOpen(key, at) {
     try { stFocus(n.id, true); }
     finally { ST.managerPlacing = false; if (v) void v.offsetWidth; v?.classList.remove("inserting"); }
   } else stFocus(n.id, true);
-  stSave(); stContexts(); if (!anchored) stShow(n.id);
+  if (right && by.managerProject && ST.chatPinLayoutKey) {
+    // With another manager pinned, put the source on the left and its target on the right.
+    const pageX = ST.pos?.get(n.id)?.pinPageX;
+    if (Number.isFinite(pageX)) {
+      let left = pageX;
+      for (const run of ST.pinTrack?.runs || []) {
+        const i = run.cards.findIndex(u => u.win === by);
+        if (i >= 0 && run.cards[i + 1]?.win === n) {
+          left = run.cards[0].pinPageX + i * ST.pinTrack.width / 2;
+          break;
+        }
+      }
+      stScrollTo(left);
+    }
+  } else if (!anchored) stShow(n.id);
+  stSave(); stContexts();
   if (n.managerProject) {
     n.el?._managerEntrance?.cancel();
     if (typeof stPmReady === "function") stPmReady(n);
@@ -3122,7 +3221,7 @@ const stRects = () => new Map([...document.querySelectorAll("#stnodes > .stnode:
 function stSlide(before, duration = 260) {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   for (const [el, x] of before) {
-    if (!el.isConnected || el.hidden) continue;
+    if (!el.isConnected || el.hidden || el.classList.contains('st-screen-pinned')) continue;
     const dx = x - el.getBoundingClientRect().left;   // reading it applies the new place at once
     el._insertAnimation?.cancel();
     if (!still && Math.abs(dx) > 1) el._insertAnimation = el.animate?.([{ transform: `translateX(${dx}px)` }, { transform: "none" }], { duration, easing: "cubic-bezier(.2,.8,.2,1)" });
@@ -3136,6 +3235,7 @@ function stOpenAt(key, x) {                         // a page opened where you d
   ST.focus = n.id; stRender(); stSave(); stShow(n.id);
 }
 function stShow(id, animate = false, mark, center = false) {                              // move only as far as it takes to bring the page wholly into the arena (which already excludes the sidebar)
+  ST.pinPanLayout = null;
   stNavigationStop();
   const n = ST.nodes.find((x) => x.id === id), p = ST.pos?.get(id), a = $("#starena");
   if (!p || !a || p.tab || !n || n.mini || n.max || n.screenPin || ST.drag || ST.pan || ST.overview) return;   // a small page floats, a full-screen one is the screen
@@ -3147,6 +3247,9 @@ function stShow(id, animate = false, mark, center = false) {                    
   if (center) left = Math.max(0, p.x + (p.w - a.clientWidth) / 2);
   else if (Number.isFinite(mark?.offset) && mark.offset < vright && mark.offset + p.w > vleft)
     left = Math.max(0, p.x - mark.offset);
+  if (p.pinPageX != null) {
+    left = stPinScrollTarget(sl, n);
+  }
   if (Math.abs(left - sl) < 1) return;
   if (left + a.clientWidth > a.scrollWidth) stGrow(left + a.clientWidth);
   const now = performance.now(), rapid = ST.showAt != null && now - ST.showAt < 180;
@@ -3234,6 +3337,7 @@ function stFocus(id, render) {
   if (sameFocus && !render) return;
   if (render) stRender(); else document.querySelectorAll(".stnode.t-win").forEach((el) => el.classList.toggle("focus", el.dataset.nid === id));
   if (render) stShow(id);
+  else requestAnimationFrame(stMap);
 }
 function stMiniLook(e, mini) {
   e.classList.toggle("mini", mini);
@@ -3336,9 +3440,10 @@ function stSummaryOpen(n, anchor, hover = false) {
   } else panel.querySelector('[data-summary-close]').focus({preventScroll:true});
 }
 function stFoldSet(ws, mark) {                      // fold these windows and remember which ones, so the same − opens just them again
+  ws = ws.filter(w => !w.screenPin);
   const open = ws.filter((w) => !w.mini && !w.small);
   const back = (mark ? ST[mark] : null) || [];
-  const shut = back.map((id) => ST.nodes.find((x) => x.id === id)).filter((w) => w?.small);
+  const shut = back.map((id) => ST.nodes.find((x) => x.id === id)).filter((w) => w?.small && !w.screenPin);
   if (!open.length && shut.length) {                // everything already folded by it: open them back up
     for (const w of shut) { w.lastUsedAt = Date.now(); delete w.small; stKidKeep(w, false); }
     if (mark) delete ST[mark];
@@ -3386,7 +3491,7 @@ function stFoldCat(id) {                            // − before a category's n
   if (ST[k]) ST.foldCatIds[id] = ST[k]; else delete ST.foldCatIds[id];
   delete ST[k]; stMap();
 }
-const stFoldedAll = () => (ST.foldAllIds || []).some((id) => ST.nodes.find((x) => x.id === id)?.small) && !stWins().some((w) => !w.mini && !w.small);
+const stFoldedAll = () => (ST.foldAllIds || []).some((id) => ST.nodes.find((x) => x.id === id)?.small) && !stWins().some((w) => !w.screenPin && !w.mini && !w.small);
 function stMini(n, on) { // Preserve saved geometry; collapsed layout uses only the line width.
   if (on === !!n.small) return;
   document.querySelector('#stsummary')?._cleanup?.();
@@ -3464,8 +3569,8 @@ function stMax(n, on, ratio) { // Enlarge the existing frame without reloading i
   } else { delete n.big; delete n.bigWidth; delete n.fullscreen; }
   stRender(); stSave(); stMap(); if (on) stShow(n.id);
 }
-// Double-click window whitespace: 50% of the stage; triple-click: 0.9. Text keeps native selection. Esc restores.
-const ST_DBL = 0.5, ST_TRI = 0.9;
+function stDoubleClickRatio(n) { return n.managerProject ? 0.2 : 0.4; }
+const ST_TRI = 0.9;
 let stSizeTimer = null;
 function stClickSize(n, e, sel) {
   if (e.shiftKey || e.detail < 2 || e.detail > 3 || n.mini) return;
@@ -3473,7 +3578,7 @@ function stClickSize(n, e, sel) {
   clearTimeout(stSizeTimer);
   sel?.removeAllRanges();
   // Keep the target stationary until a possible third click has arrived.
-  const apply = () => { stSizeTimer = null; const target = ST.nodes.find(w => w.id === n.id && w.key === n.key); if (target) stMax(target, true, e.detail === 3 ? ST_TRI : ST_DBL); };
+  const apply = () => { stSizeTimer = null; const target = ST.nodes.find(w => w.id === n.id && w.key === n.key); if (target) stMax(target, true, e.detail === 3 ? ST_TRI : stDoubleClickRatio(target)); };
   if (e.detail === 3) apply();
   else stSizeTimer = setTimeout(apply, 500);
 }
@@ -3564,6 +3669,7 @@ async function stAdd(type, at) {
    ground) it slides under the pointer; the map at the top shows the whole row and takes you anywhere on it */
 function stScrollTo(want) {                          // the stage begins at its first page: dragging stops there, no blank grows on the left
   const a = $("#starena"); if (!a) return;
+  if (!ST.pan) ST.pinPanLayout = null;
   want = Math.max(0, want);
   const end = want + a.clientWidth;
   if (end > Math.max(a.scrollWidth || 0, ST.spaceRight || 0)) {
@@ -3854,7 +3960,7 @@ function stFoldPick(recent = new Map(recentItems().map(x => [x.item, x]))) {
   const groups = new Map(), folded = new Set(), count = new Map();
   for (const w of stWins()) if (stFoldable(w)) { const id = stGroupOf(w)?.id || ''; if (!groups.has(id)) groups.set(id, []); groups.get(id).push(w); }
   for (const [id, ws] of groups) {
-    const open = ws.filter(w => !w.small && !w.tidyDocument && !w.managerProject && !w.key?.startsWith('chat:pm-'));
+    const open = ws.filter(w => !w.screenPin && !w.small && !w.tidyDocument && !w.managerProject && !w.key?.startsWith('chat:pm-'));
     open.sort((a,b) => Number(b.id === ST.focus) - Number(a.id === ST.focus) || time(b) - time(a));
     for (const w of open.slice(ST_KEEP)) {
       if (w.managerFoldManaged || (w.run || (w.tidyLinear && stChatHasMark(w)))) continue;
@@ -3927,15 +4033,16 @@ function stMapSelection(wins, recent, mode = ST.mapMode) {
   const selected = [];
   for (const w of wins) {
     // A line on the canvas has no slot (or hit target) in the top bar, nor has a branch tucked into its page.
-    if (w.small || w.mini || w.branchDocked) continue;
+    const inserted = ST.groupSolo && w.displayGroups?.includes(ST.groupSolo) && stGroupOf(w)?.id !== ST.groupSolo;
+    if (w.small || w.mini || (w.branchDocked && !inserted)) continue;
     // Once the stage is drawn, only what stands open on it: a branch under a folded or tucked page is not there either.
     const at = ST.pos?.get(w.id); if (ST.pos && (!at || at.tab)) continue;
     let parent = w, hidden = false;
-    for (let i = 0; mode !== 'time' && !w.tidyLinear && parent?.par && i < 50; i++) {
+    for (let i = 0; mode !== 'time' && !inserted && !w.tidyLinear && parent?.par && i < 50; i++) {
       parent = ST.nodes.find(n => n.id === parent.par);
       if (parent?.small || parent?.mini || parent?.kidsCollapsed || parent?.branchDocked) { hidden = true; break; }
     }
-    if (!hidden && (w.memo || !pick.folded.has(mode === 'time' || w.tidyLinear ? w.id : stRootOf(w).id))) selected.push(w);
+    if (!hidden && (w.memo || !pick.folded.has(mode === 'time' || inserted || w.tidyLinear ? w.id : stRootOf(w).id))) selected.push(w);
   }
   selected.sort(mode === 'time' ? stMapTimeOrder(recent) : stMapCategoryOrder(wins, recent));
   // Once drawn, the bar is the stage left to right (a stack of branches top to bottom), whatever the sort says.
@@ -4008,7 +4115,7 @@ function stMapModeSet(mode) {                       // 分类 ⇄ 时间, kept a
 }
 try { ST.mapMode = localStorage.getItem('pga_map_mode') === 'time' ? 'time' : 'cat'; } catch { ST.mapMode = 'cat'; }
 function stMapOpenCategory(id) {
-  const ws = stWins().filter(w => stGroupOf(w)?.id === id && !w.mini);
+  const ws = stWins().filter(w => !w.screenPin && stGroupOf(w)?.id === id && !w.mini);
   if (!ws.length || ws.some(w => !w.small)) return;
   ST.foldCatIds ||= {};
   // The global minus remembers which pages were open; keep previously folded pages folded.
@@ -4269,11 +4376,12 @@ function stMap() {                                 // the minimap: every part of
       if (last?.age === age) last.r = p.x + p.w; else ages.push({ age, l: p.x, r: p.x + p.w }); }
     row = ages.map((a) => { const u = under(a.l, a.r), t = L(ST_MAPAGES[a.age][1], ST_MAPAGES[a.age][2]); return `<span class="stcategory stmapage${u.fit}" style="${u.style}" title="${esc(t)}"><span>${esc(t)}</span></span>`; }).join("");
   } else {
-    const bands = stMapCategoryBands(cols);
+    const hasInserted = ST.groupSolo && ST.mapWins.some(w => w.displayGroups?.includes(ST.groupSolo));
+    const bands = hasInserted ? [] : stMapCategoryBands(cols);
     if (ST.groupSolo && !bands.length) {
       const id = ST.groupSolo;
       const name = (id.startsWith("ws:") && ST.ws?.[id.slice(3)]?.name) || id.slice(3);
-      bands.push({ id, name, c: "var(--line-3)", l: 0, r: W });
+      bands.push({id, name, c:ST.groupColors?.get(id) || "var(--line-3)", l:0, r:W});
     }
     for (const g of bands) h += box(g.l, g.r - g.l, "mwsline", g.name).replace("style=\"", `style="--wc:${g.c};`);
     row = bands.map((g) => {
@@ -4390,7 +4498,7 @@ function stMapTip(cx, cy) {                           // over the map: the page 
   const dr = !hit.w.pad && !hit.w.memo && !hit.w.knowledge ? stDraft(hit.w) : "";   // something typed: show just that, not the conversation behind it
   if (dr) { tip.innerHTML = `<b>${esc(t)}</b><div class="stmthumb"><div class="mt me">${esc(dr.slice(0, 400))}</div></div>`; return; }
   const q = ST.seq?.get(id), ask = stLastAsk(hit.w);
-  tip.innerHTML = `<b>${q ? `#${q.seq} · ` : ""}${esc(t)}</b>${q || ask ? `<div class="stmask">${q ? L(`本项目内第 ${q.seq} 近和你说过话 · ${ago(new Date(q.at).toISOString())}`, `#${q.seq} most recent in this project · ${ago(new Date(q.at).toISOString())}`) : ""}${ask ? `<span>${L("你上次问：", "You last asked: ")}${esc(ask.slice(0, 160))}</span>` : ""}</div>` : ""}<div class="stmthumb" id="stmthumb"></div>`;
+  tip.innerHTML = `<b>${q ? `#${q.seq} · ` : ""}${esc(t)}</b>${q || ask ? `<div class="stmask">${q ? L(`可见对话中最近交流排名第 ${q.seq} · ${ago(new Date(q.at).toISOString())}`, `#${q.seq} most recent visible conversation · ${ago(new Date(q.at).toISOString())}`) : ""}${ask ? `<span>${L("你上次问：", "You last asked: ")}${esc(ask.slice(0, 160))}</span>` : ""}</div>` : ""}<div class="stmthumb" id="stmthumb"></div>`;
   try {                                           // a small picture of the page: its last few turns, as they stand
     const d = hit.w.el?.querySelector("iframe")?.contentDocument, ms = [...(d?.querySelectorAll("#cdlgIn .cmsg") || [])].slice(-4);
     if (!ms.length) throw 0;
@@ -4443,7 +4551,7 @@ function stStep(dir) {                              // stop at either end; navig
   const p = (ST.mapPos || ST.pos)?.get(n.id), m = $("#stmap"); if (p && m) stMapTip(m.getBoundingClientRect().left + (p.x + p.w / 2) * (Number(m.dataset.k) || 1));
 }
 // Navigation never reorders pages: the map keeps the same geometry at both ends.
-function stEdgeWheel(dx, dy) {
+function stEdgeWheel(dx, dy, immediate = false) {
   if (Math.abs(dx) <= Math.abs(dy) || ST.drag || ST.pan || ST.rz) return false;
   const a = $("#starena"); if (!a || S.view !== "stage") return false;
   const max = Math.max(0, a.scrollWidth - a.clientWidth); if (!max) return false;
@@ -4455,7 +4563,7 @@ function stEdgeWheel(dx, dy) {
   if (!m || m.arena !== a) m = stEdgeWheel.motion = {arena:a, target:a.scrollLeft, last:a.scrollLeft, frame:0};
   if (a.scrollLeft !== m.last) m.target = a.scrollLeft;
   m.target = Math.max(0, Math.min(max, Math.max(0, Math.min(max, m.target)) + dx));
-  if (!m.frame) m.frame = requestAnimationFrame(() => {
+  const apply = () => {
     m.frame = 0;
     if (stEdgeWheel.motion !== m || S.view !== "stage" || ST.drag || ST.pan || ST.rz) return;
     // A click or other navigation since the wheel event owns the new position.
@@ -4463,8 +4571,15 @@ function stEdgeWheel(dx, dy) {
     const left = Math.max(0, Math.min(a.scrollWidth - a.clientWidth, m.target));
     if (left !== a.scrollLeft) a.scrollTo({left, behavior:"instant"});
     m.last = a.scrollLeft;
-  });
+  };
   m.last = a.scrollLeft;
+  // WebKit can suspend the host's animation frames while the native webpage has focus.
+  if (immediate) {
+    if (m.frame) cancelAnimationFrame(m.frame);
+    apply();
+  } else if (!m.frame) {
+    m.frame = requestAnimationFrame(apply);
+  }
   return true;
 }
 window.stEdgeWheel = stEdgeWheel;
@@ -4576,8 +4691,13 @@ window.stShiftWheel = stShiftWheel;
 // The desktop's isolated reader is a sibling native view, outside this DOM.
 // Its trusted event monitor forwards only explicit stage-navigation gestures.
 window.stNativeWheel = function (data) {
-  if (!data || S.view !== 'stage' || !(data.shiftKey || data.rightButton) || data.ctrlKey || data.metaKey
+  if (!data || S.view !== 'stage' || data.ctrlKey || data.metaKey
     || !Number.isFinite(data.deltaX) || !Number.isFinite(data.deltaY)) return false;
+  if (!data.shiftKey && !data.rightButton) return stEdgeWheel(data.deltaX, data.deltaY, true);
+  if (document.hidden) {
+    const delta = Math.abs(data.deltaX) > Math.abs(data.deltaY) ? data.deltaX : data.deltaY;
+    return stEdgeWheel(delta, 0, true);
+  }
   return stShiftWheel({deltaX:data.deltaX, deltaY:data.deltaY, deltaMode:[0,1,2].includes(data.deltaMode) ? data.deltaMode : 0,
     shiftKey:true, ctrlKey:false, metaKey:false});
 };
@@ -4687,7 +4807,7 @@ function stPaintResize(r) {
     const width = Math.min(A.w / Math.max(1, count), Math.max(ST_MINW, r.w0 + dx));
     if (width !== ST.pos.get(r.n.id)?.w) {
       r.n.screenPin.resizedWidth = width;
-      stPinPlace($("#starena"));
+      if (stPinConversation(r.n)) stRender(); else stPinPlace($("#starena"));
     }
     return;
   }
@@ -4796,6 +4916,11 @@ function stBind() {
     if (e.target.closest("button, summary, .chat-action-menu, textarea, input, iframe, [data-doc], [data-stunfold]")) return;
     const el = e.target.closest(".stnode"); if (!el) return;
     const n = ST.nodes.find((x) => x.id === el.dataset.nid); if (!n || n.max || (n.type === "win" && !e.target.closest(".stwh"))) return;
+    if (!e.altKey && (n.screenPin && stPinConversation(n) || ST.chatPinLayoutKey && ST.pos?.get(n.id)?.pinPageX != null)) {
+      stFocus(n.id); stShiftStop(); e.preventDefault();
+      stPanStart(e.screenX, e.pointerId); ST.pan.bounded = true;
+      stCap(e, e.target); return;
+    }
     if (n.screenPin) {
       stFocus(n.id); e.preventDefault(); stPinDrag(n, e, e.target.closest(".stwh")); return;
     }
@@ -4847,7 +4972,7 @@ function stBind() {
   const endGroundGesture = () => { if (ST.pan?.pointerId != null) stPanEnd(); stResizeEnd(); };
   window.addEventListener("blur", endGroundGesture);
   document.addEventListener("visibilitychange", () => { if (document.hidden) endGroundGesture(); });
-  arena.addEventListener("click", (e) => {   // window whitespace: double-click 0.5 of the stage, triple-click 0.9
+  arena.addEventListener("click", (e) => {   // resize on double- or triple-click in window whitespace
     if (e.detail < 2) return;
     const win = e.target.closest(".stwin"), hn = win && ST.nodes.find((x) => x.id === win.closest(".stnode")?.dataset.nid);
     const readingTitle = hn?.readingKey && e.target.closest(".stwh .stwt");
@@ -4869,7 +4994,7 @@ function stBind() {
     if (hn?.type === "win" && !hn.mini) return;   // sized by the click handler above
     const rz = e.target.closest("[data-rz]"); if (!rz) return;
     const n = ST.nodes.find((x) => x.id === rz.closest(".stnode").dataset.nid); if (!n) return;
-    if (n.screenPin) { delete n.screenPin.resizedWidth; stPinPlace(arena); stSave(); return; }
+    if (n.screenPin) { delete n.screenPin.resizedWidth; stRender(); stSave(); return; }
     if (n.mini) { delete n.mw; delete n.mh; }
     else {
       const up = n.par && ST.nodes.find((x) => x.id === n.par);

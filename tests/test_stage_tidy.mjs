@@ -13,7 +13,7 @@ function harness(nodes, recent=[]) {
     stGroupOf:n=>n?{id:'pj:'+n.g,name:n.g}:null,stArena:()=>({w:1400,h:900}),
     stKids:n=>(n.kids||[]).map(id=>ST.nodes.find(w=>w.id===id)).filter(w=>w&&!w.branchDocked),
     stDock:()=>false,stGroupHidden:()=>false,stKnowledgeUnits(){},stReorderStop(){},stKidKeep(){},stSave(){},stShow:id=>scrolls.push(id),
-    stFoldPick:()=>({folded:new Set()}),ST_PADX:12,ST_CW:190,ST_MINW:300,ST_WW:660,ST_LINE:6,ST_CATW:22,ST_GAP:18,ST_FORKGAP:4,ST_FIT:560,ST_TAB:150};
+    stFoldPick:()=>({folded:new Set()}),ST_PADX:12,ST_CW:190,ST_MINW:300,ST_WW:660,ST_LINE:6,ST_CATW:22,ST_GAP:6,ST_FORKGAP:4,ST_FIT:560,ST_TAB:150};
   c.stRootOf=n=>{for(let i=0;n?.par&&i<50;i++)n=ST.nodes.find(w=>w.id===n.par);return n;};
   c.stBranchUnits=(par,kids)=>kids.map(w=>({kind:'stack',par,wins:[w],nodes:[w],w:600,open:true}));
   vm.createContext(c);vm.runInContext(tidy,c);
@@ -54,7 +54,7 @@ test('parent, detached child and grandchild form a family without altering prove
   const visible=c.layout.units.filter(u=>!u.hide&&u.kind==='win');
   assert.deepEqual(Array.from(visible,u=>u.win.id),['parent','child','grand','other']);
   const gap=visible[1].x-visible[0].x-visible[0].w;
-  assert(gap>=0&&gap<=8);
+  assert.equal(gap,6);
 });
 test('a recent child counts as one page and can remain open beside an older folded parent',()=>{
   const parent=win('parent','A',1), child=win('child','A',100,{par:'parent'});
@@ -99,9 +99,33 @@ test('explicit branch-layer folding still hides tidied descendants',()=>{
   assert(!c.layout.units.some(u=>!u.hide&&u.kind==='win'&&u.win!==parent));
   parent.kidsCollapsed=false;c.stRender();assert.equal(c.layout.units.filter(u=>!u.hide&&u.kind==='win').length,3);
 });
-test('pinned pages count toward the limits; an old pin folds in the row and keeps its pin record',()=>{
-  const pinned=win('pin','old',1,{screenPin:{width:450,prev:'other'}}),nodes=[pinned,...Array.from({length:20},(_,i)=>win(String(i),'G'+i%5,100-i))],{c}=harness(nodes);
-  c.stTidyStage();assert.equal(pinned.small,true);assert.equal(pinned.screenPin.width,450);
-  assert(c.layout.units.some(u=>!u.hide&&u.kind==='cat'&&u.wins.includes(pinned)));
-  pinned.small=false;c.stRender();assert(!c.layout.units.some(u=>!u.hide&&(u.win===pinned||u.wins?.includes(pinned))));
+test('a pin keeps its size, visibility and focus when other categories are tidied',()=>{
+  const pinned=win('pin','old',1,{bw:450,screenPin:{width:450,prev:'other'}}),nodes=[pinned,...Array.from({length:20},(_,i)=>win(String(i),'G'+i%5,100-i))],{c}=harness(nodes);
+  c.stTidyStage();
+  assert.equal(!!pinned.small,false);assert.equal(pinned.bw,450);assert.equal(c.ST.focus,pinned.id);
+  assert(!c.layout.units.some(u=>!u.hide&&(u.win===pinned||u.wins?.includes(pinned))));
+});
+
+test('Tidy all sizes marked documents, folds unmarked documents and respects manual folds',()=>{
+  const nodes=Array.from({length:8},(_,i)=>win(String(i),'A',0,i%2
+    ? {file:{path:'file-'+i+'.pdf'},big:true,fullscreen:true}
+    : {readingKey:'chat:'+i}));
+  const {c}=harness(nodes), marks={'chat:0':{mark:'★'}};
+  Object.assign(c,{stListItems(){},toast(){},L:zh=>zh,ST_KEEP:5,stMarks:()=>marks,stFindMark:w=>['1','2'].includes(w.id)});
+  nodes[0].el={pdfReaderZoom:2};
+  nodes[2].small=true;
+  nodes[4].tidyDocument=true; // saved with the former all-document rule
+  vm.runInContext(stage.slice(stage.indexOf('function stTidyRules('),stage.indexOf("document.addEventListener('click'",stage.indexOf('function stTidyCategory('))),c);
+  vm.runInContext(stage.slice(stage.indexOf('const ST_KEEP ='),stage.indexOf('function stMapSelection')),c);
+  for(let click=0;click<2;click++){
+    c.stTidyCategory();
+    const windows=c.layout.units.filter(u=>u.kind==='win' && !u.hide && !u.line);
+    assert.deepEqual(Array.from(windows,u=>u.win.id).sort(),['0','1']);
+    assert.ok(windows.every(u=>u.w===275));
+    assert.ok(nodes.slice(2).every(w=>w.small));
+    assert.equal(nodes[0].el.pdfReaderZoom,2);
+  }
+  delete marks['chat:0'];
+  c.stTidyCategory();
+  assert.ok(nodes[0].small && !nodes[0].tidyDocument);
 });

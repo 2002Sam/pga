@@ -15,6 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         AppDelegate.shared = self
+        if let url = Bundle.main.url(forResource: "PGA", withExtension: "icns"),
+           let icon = NSImage(contentsOf: url) {
+            NSApp.applicationIconImage = icon
+        }
         config = Config.load()
         mainMenu()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

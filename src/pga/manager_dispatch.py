@@ -41,7 +41,7 @@ KINDS = ('code', 'serious', 'office', 'quick')
 AUTO_EFFORTS = ('low', 'medium', 'high')
 HARD = {k: i for i, k in enumerate(KINDS)}   # the most demanding kind of a job's steps decides who can do it
 W_LOAD, W_SPREAD, W_AFFINITY = 2.0, 0.5, 1.0
-FREE_CATEGORIES = {'日常对话', ''}          # the one category whose tasks may go to plain chat models
+FREE_CATEGORIES = {'默认', '日常对话', ''}          # the one category whose tasks may go to plain chat models
 
 
 # Reserve a FIFO slot before launching each worker; one target never runs two manager tasks at once.

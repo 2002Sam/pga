@@ -320,6 +320,7 @@ function mrSelectionSession({target, key, options, current, onChange, isActive =
   }
   return session;
 }
+const mrPickerCache=new WeakMap();
 async function mrSettings(target = mrPickerTarget()) {
   try { if (window.top !== window && window.top.mrSettings) return window.top.mrSettings(target); } catch {}
   if (!target?.mrApply) { toast('请先打开要切换模型的对话'); return; }
@@ -368,17 +369,32 @@ async function mrSettings(target = mrPickerTarget()) {
     const version=++loadVersion;
     q('.mp-status').textContent='正在加载可用模型…';
     const agents=(target.S?.agents || S.agents).filter(a=>a.available!==false), failed=[], loaded={};
+    q('.mp-filters').innerHTML=[['','全部'],...agents.map(a=>[a.name,mrKind({agent:a.name})])].map(([id,name])=>`<button data-mp-agent="${esc(id)}" aria-pressed="${id===filter}" class="${id===filter?'on':''}">${esc(name)}</button>`).join('');
+    const state=target.S || S;
+    let cache=mrPickerCache.get(state);
+    if(!cache){cache=new Map();mrPickerCache.set(state,cache);}
+    let pending=agents.length;
+    function publish(){
+      if(!box.isConnected||version!==loadVersion)return;
+      opts=loaded; rows=mrCatalog(opts,agents);
+      q('.mp-status').innerHTML=pending ? `已加载 ${rows.length} 个选项，正在更新 ${pending} 个 Agent…` : failed.length ? `${esc(failed.join('、'))} 更新失败 <button data-mp-retry>重试</button>` : `${rows.length} 个可用选项`;
+      draw();
+    }
+    for(const a of agents){
+      const prior=cache.get(a.name)?.options || state.agentOpts?.[a.name];
+      if(prior)loaded[a.name]=prior;
+    }
+    publish();
     await Promise.all(agents.map(async a=>{
+      if(Date.now()-(cache.get(a.name)?.time || 0)<60000){pending--;publish();return;}
       const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),12000);
       loads.add(controller);
-      try{loaded[a.name]=await api(`/v1/agents/${encodeURIComponent(a.name)}/options`,{signal:controller.signal});}catch{failed.push(a.name);}finally{clearTimeout(timer);loads.delete(controller);}
+      try{
+        const options=await api(`/v1/agents/${encodeURIComponent(a.name)}/options`,{signal:controller.signal});
+        if(!box.isConnected||version!==loadVersion)return;
+        loaded[a.name]=options;cache.set(a.name,{options,time:Date.now()});
+      }catch{failed.push(a.name);}finally{clearTimeout(timer);loads.delete(controller);pending--;publish();}
     }));
-    if(!box.isConnected||version!==loadVersion) return;
-    opts=loaded;
-    rows=mrCatalog(opts,agents);
-    q('.mp-status').innerHTML=failed.length ? `${esc(failed.join('、'))} 暂时加载失败 <button data-mp-retry>重试</button>` : `${rows.length} 个可用选项`;
-    q('.mp-filters').innerHTML=[['','全部'],...agents.map(a=>[a.name,mrKind({agent:a.name})])].map(([id,name])=>`<button data-mp-agent="${esc(id)}" aria-pressed="${id===filter}" class="${id===filter?'on':''}">${esc(name)}</button>`).join('');
-    draw();
   }
   q('.mp-search').addEventListener('input',draw);
   q('.mp-footer').addEventListener('change',e=>{if(chosen&&e.target.matches('select'))session.select({...chosen,effort:e.target.value});});

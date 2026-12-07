@@ -3,4 +3,4 @@
 Responsibility is perpetual; computation is not. Always attentive, not always working.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

@@ -12,7 +12,7 @@ function harness(){
  const window={parent:host,frameElement:{getBoundingClientRect:()=>({top:100})},addEventListener(){}};
  const context=vm.createContext({S,document:doc,window,innerHeight:700,L:x=>x});
  const chats = fs.readFileSync(new URL('../src/pga/web/app-chats.js', import.meta.url), 'utf8');
- vm.runInContext(chats.slice(chats.indexOf('function executionFeedOf('), chats.indexOf('async function openSourceChat(')), context);
+ vm.runInContext(chats.slice(chats.indexOf('function taskFeedOf('), chats.indexOf('async function openSourceChat(')), context);
  vm.runInContext(src.slice(src.indexOf('// One deterministic color')),context);
  return {context,S,els,calls};
 }
@@ -39,6 +39,6 @@ test('a worker links back to its execution feed without a saved fork', () => {
  h.S.chat='chat:mt-'+'a'.repeat(20)+'-execute-'+'b'.repeat(32);
  h.S.chatTurns={[h.S.chat]:[{role:'user',run:'original'}]};
  h.context.updateParentRail();
- assert.equal(h.els.railReturn.dataset.mparent,'chat:summary-'+'a'.repeat(20)+'-execute');
+ assert.equal(h.els.railReturn.dataset.mparent,'chat:summary-'+'a'.repeat(20)+'-all');
  assert.equal(h.els.railReturn.dataset.parentPoint,'original');
 });

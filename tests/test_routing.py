@@ -310,8 +310,30 @@ def test_a_follow_up_in_auto_mode_stays_with_the_agent_that_answered(rt, user, p
     assert again["agent"] == "office" and "接着这段对话上一轮的 office" in again["why"] and again["category"] == "office"
     other = AgentRouter(rt, AgentPool(rt, cfg)).ask(user, "再短一点", conversation="chat:elsewhere")
     assert other["agent"] != "office"                                        # a new conversation is routed afresh
-    switch = AgentRouter(rt, AgentPool(rt, cfg)).ask(user, "这段 python 代码报错了怎么办", conversation="chat:sticky")
-    assert switch["category"] == "code" and "接着" not in switch["why"]     # a different kind of question is routed by itself
+    same = AgentRouter(rt, AgentPool(rt, cfg)).ask(user, "这段 python 代码报错了怎么办", conversation="chat:sticky")
+    assert same["agent"] == "office" and "接着这段对话上一轮的 office" in same["why"]
+    manual = AgentRouter(rt, AgentPool(rt, cfg)).ask(user, "这段 python 代码报错了怎么办", agent="coder", conversation="chat:sticky")
+    assert manual["agent"] == "coder"
+
+
+def test_auto_recommend_keeps_conversation_model_and_only_changes_effort(rt, user, cfg, monkeypatch):
+    cfg["agents"]["antigravity"] = dict(cfg["agents"]["coder"], capabilities=["serious", "code", "quick"])
+    cfg["agents"]["codex"] = dict(cfg["agents"]["coder"], capabilities=["serious", "code", "quick"])
+    router = AgentRouter(rt, AgentPool(rt, cfg))
+    monkeypatch.setattr("pga.agents.options.options", lambda *args: {
+        "models": [{"id": "gemini-4-neon", "efforts": [{"id": e} for e in ("low", "medium", "high")]},
+                   {"id": "gpt-6.2-astra", "efforts": [{"id": e} for e in ("low", "medium", "high")]}]})
+    first = router.ask(user, "帮我分析一下这个问题", agent="antigravity", model="gemini-4-neon", effort="medium", conversation="chat:lock-model")
+    assert first["ok"] and first["agent"] == "antigravity"
+    seen = []
+    orig_call = router.pool._call
+    def capture(name, task, step):
+        seen.append((name, task.meta.get("model"), task.meta.get("effort"), task.meta.get("lock_model")))
+        return orig_call(name, task, step)
+    monkeypatch.setattr(router.pool, "_call", capture)
+    second = router.ask(user, "这段 python 代码报错了怎么办", agent="auto", auto_recommend=True, effort="low", conversation="chat:lock-model")
+    assert second["ok"] and second["agent"] == "antigravity"
+    assert seen[-1] == ("antigravity", "gemini-4-neon", "low", True)
 
 
 @pytest.mark.parametrize('access,project_full,expected', [('full',False,'full'), ('read',True,'read_only'), ('auto',False,'auto')])
@@ -432,3 +454,54 @@ def test_router_commits_pending_preferences_before_entering_native_agent(rt, use
     result = AgentRouter(rt, pool).ask(user, 'hello', agent='coder', access='auto', conversation='chat:approval-router')
     assert result['ok']
     assert checked
+
+
+def test_long_model_handoff_compacts_new_session_and_only_missing_turns_on_return(rt, user, cfg, monkeypatch, tmp_path):
+    from pga.agents import links
+    from pga.fold import HANDOFF_BYTES
+    from .test_chats import _run
+    monkeypatch.setenv("PGA_LINKS_FILE", str(tmp_path / "links.json"))
+    key, sid = "chat:compaction", "original-coder-session"
+    start = utcnow() - timedelta(days=1)
+    for i in range(81):
+        row = _run(user, f"Q{i:02d} " + "计划" * 1500, "内容" * 1500 + f" A{i:02d}",
+                   start + timedelta(seconds=i), key)
+        if i == 0:
+            row.status = "SUCCEEDED"
+            row.data = {**row.data, "agent": "coder", "native_session": sid}
+        rt.session.add(row)
+    rt.session.flush()
+
+    pool = AgentPool(rt, cfg)
+    router = AgentRouter(rt, pool)
+    links.remember_session("coder", f"{user.id}:{key}", sid)
+    call = pool._call
+    heard = {}
+
+    def capture(name, task, step):
+        heard[name] = links._resume_text(task, sid) if name == "coder" else task.prompt
+        attempt = call(name, task, step)
+        if name == "coder":
+            attempt.result.session_id = sid
+        return attempt
+
+    monkeypatch.setattr(pool, "_call", capture)
+
+    def generate_summary(system, messages):
+        import re
+        payload = json.loads(messages[0]["content"])
+        source = payload["prior_handoff"] or payload["transcript"]
+        return json.dumps({"summary": re.search(r"Q[0-9]{2}", source).group() + " 交接摘要"})
+    rt.provider.handler = generate_summary
+    current = "Current request: " + "不能省略" * 500
+    assert router.ask(user, current, agent="thinker", conversation=key)["ok"]
+    assert router.ask(user, current, agent="coder", conversation=key)["ok"]
+    for prompt in heard.values():
+        assert "Model-generated conversation summary" in prompt and "交接摘要" in prompt
+        assert "A80" in prompt and prompt.endswith(current)
+        assert len(prompt.encode()) < HANDOFF_BYTES + len(current.encode()) + 160
+    assert "Q00 " in heard["thinker"] and "Q00 " not in heard["coder"]
+    assert "Q01 " in heard["coder"]
+    calls = len(rt.provider.calls)
+    assert router.ask(user, "same native session", agent="coder", conversation=key)["ok"]
+    assert heard["coder"] == "same native session" and len(rt.provider.calls) == calls

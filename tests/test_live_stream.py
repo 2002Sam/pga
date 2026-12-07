@@ -193,6 +193,8 @@ def test_running_images_are_bounded_without_reusing_cached_urls():
             assert len(row['_images']) == live.MAX_IMAGES
             refs = [i for step in row['steps'] for i in step.get('images', [])]
             assert refs == list(range(live.MAX_IMAGES + 7))
+        public = next(r for r in live.snapshot() if r['id'] == lid)
+        assert [i for s in public['steps'] for i in s.get('images', [])] == list(range(7, live.MAX_IMAGES + 7))
         assert live.image(lid, 0) is None  # a cached old URL never resolves to a newer screenshot
         assert live.image(lid, 7) == (b'7', 'image/png')
         assert live.image(lid, live.MAX_IMAGES + 6) == (str(live.MAX_IMAGES + 6).encode(), 'image/png')
@@ -268,3 +270,29 @@ def test_broken_stdout_reader_still_wakes_the_waiting_session():
         session._read_stdout()
     assert session.lines.get_nowait() == 'partial\n'
     assert session.lines.get_nowait() is None
+
+
+def test_mesh_delta_stream_updates_only_changed_runs_and_removes_disconnected_peer():
+    from types import SimpleNamespace
+    app = create_app()
+    remote = [{"id": "peer~run", "text": "first"}]  # older peer without revisions
+    hub = SimpleNamespace(revision=0, live_rows=lambda: remote)
+    app.state.mesh = hub
+    ids = [live.start("mesh-delta-test") for _ in range(5)]
+    try:
+        with TestClient(app).websocket_connect("/v1/agents/live-stream?delta=1&mesh=1") as ws:
+            assert ws.receive_json() == {"type": "mesh_revision", "revision": 0}
+            initial = {row["id"] for row in ws.receive_json()}
+            assert set(ids + ["peer~run"]) <= initial
+            live.append(ids[0], "updated")
+            change = ws.receive_json()
+            assert [r["id"] for r in change["runs"]] == ids[:1]
+            remote[:] = [{"id": "peer~run", "text": "second"}]
+            assert ws.receive_json() == {"type": "live_delta", "runs": remote, "removed": []}
+            remote.clear()
+            assert ws.receive_json() == {"type": "live_delta", "runs": [], "removed": ["peer~run"]}
+            hub.revision += 1
+            assert ws.receive_json() == {"type": "mesh_revision", "revision": 1}
+    finally:
+        for lid in ids:
+            live.finish(lid, True)

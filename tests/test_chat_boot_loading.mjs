@@ -10,10 +10,10 @@ function setup() {
   const calls=[], draws=[], errors=[], intervals=[], refresh={forest:0,chats:0,timeline:0};
   let sharedDone, historyDone;
   const shared=new Promise(r=>sharedDone=r), history=new Promise(r=>historyDone=r);
-  const c={AbortController,L:s=>s,setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:id=>timers.delete(id),S:{uid:'demo',view:'chats',chat:'chat:first',chatTurns:{}},EMBED:false,Q:{get:()=>null},encodeURIComponent,
+  const c={AbortController,URLSearchParams,L:s=>s,setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:id=>timers.delete(id),S:{uid:'demo',view:'chats',chat:'chat:first',chatTurns:{}},EMBED:false,Q:{get:()=>null},encodeURIComponent,
     api:path=>{calls.push(path);return path.includes('/chats/')?history:shared;},
     setMini(){},applySplits(){},loadForest:()=>{refresh.forest++;return shared;},loadChats:()=>{refresh.chats++;return shared;},loadTimeline(){refresh.timeline++;},
-    requestAnimationFrame:f=>f(),setInterval:f=>(intervals.push(f),intervals.length),window:{},document:{hidden:false},
+    requestAnimationFrame:f=>f(),setInterval:f=>(intervals.push(f),intervals.length),window:{},document:{hidden:false,addEventListener(){}},
     renderChat:()=>draws.push(c.S.chat),toast:e=>errors.push(e)};
   c.show=()=>{draws.push(c.S.chat);c.loaded=c.loadChat(c.S.chat);};
   vm.runInNewContext(live.slice(live.indexOf('function stageFrameVisible()'),live.indexOf('async function chatSend(')),c);
@@ -21,12 +21,12 @@ function setup() {
   return {c,calls,draws,errors,sharedDone,historyDone,intervals,refresh,timers};
 }
 test('initial history starts before shared boot data completes and is consumed exactly once',async()=>{
-  const h=setup(),boot=h.c.boot();
-  assert.match(h.calls[0],/chats\/chat%3Afirst$/);assert.equal(h.c.S.booted,undefined);
+  const h=setup();h.c.S.chatAgent='chosen';const boot=h.c.boot();
+  assert.match(h.calls[0],/chats\/chat%3Afirst\?limit=20$/);assert.equal(h.c.S.booted,undefined);
   h.historyDone({turns:[],options:{agent:'codex'}});h.sharedDone({});await boot;await h.c.loaded;
   assert.equal(h.calls.filter(x=>x.includes('/chats/')).length,1);
   assert.equal(h.c.S.chatTurns['chat:first'].length,0);assert.equal(h.c.S.chatBoot,undefined);
-  assert.equal(h.c.S.chatAgent,'codex');assert.deepEqual(h.errors,[]);
+  assert.equal(h.c.S.chatAgent,'chosen');assert.deepEqual(h.errors,[]);
 });
 test('a rejected initial history is reported and a normal retry fetches fresh data',async()=>{
   const {c,errors}=setup();let requests=0;
@@ -43,11 +43,11 @@ test('a different conversation never consumes the original prefetched history',a
 });
 test('split histories finish before rendering and lane failures retain a retryable error',async()=>{
   const {c,draws}=setup();let release;
-  c.api=async path=>path.endsWith('chat%3Afirst')?{turns:[],split:{lanes:[{key:'chat:lane'}]}}:new Promise(r=>release=r);
+  c.api=async path=>path.split('?')[0].endsWith('chat%3Afirst')?{turns:[],split:{lanes:[{key:'chat:lane'}]}}:new Promise(r=>release=r);
   const loading=c.loadChat(c.S.chat);await new Promise(setImmediate);
   assert.equal(draws.length,0);release({turns:[{text:'lane'}]});await loading;
   assert.equal(c.S.chatTurns['chat:lane'][0].text,'lane');assert.equal(draws.length,1);
-  c.api=async path=>{if(path.endsWith('chat%3Afirst'))return {turns:[],split:{lanes:[{key:'chat:lane'}]}};throw Error('lane offline');};
+  c.api=async path=>{if(path.split('?')[0].endsWith('chat%3Afirst'))return {turns:[],split:{lanes:[{key:'chat:lane'}]}};throw Error('lane offline');};
   await c.loadChat(c.S.chat);assert.equal(c.S.chatLoadErrors[c.S.chat],'lane offline');
 });
 
@@ -59,7 +59,7 @@ test('manager frame reuses complete same-user parent metadata without sharing ar
     acctOf:{codex:'user@example.com'},liveRuns:[{id:'run',running:true}]}};
   h.c.window={top:parent};h.c.EMBED=true;h.c.Q={get:key=>key==='manager'?'PGA':null};h.c.S.chat='chat:pm-manager';
   const boot=h.c.boot();
-  assert.equal(h.calls.length,1);assert.match(h.calls[0],/chats\/chat%3Apm-manager$/);
+  assert.equal(h.calls.length,1);assert.match(h.calls[0],/chats\/chat%3Apm-manager\?limit=20$/);
   h.historyDone({turns:[]});await boot;await h.c.loaded;
   assert.deepEqual(h.refresh,{forest:0,chats:0,timeline:0});
   assert.equal(h.c.S.forest.trees[0].id,'tree');assert.equal(h.c.S.chats[0].key,'chat:visible');
@@ -150,13 +150,13 @@ test('stalled history is aborted with a retryable timeout and a retry succeeds',
   assert.equal(c.S.chatTurns[c.S.chat][0].text,'retried');assert.equal(c.S.chatLoadErrors[c.S.chat],undefined);
 });
 test('repeated reads deduplicate; explicit retry cancels the old read and ignores its late result',async()=>{
-  const {c,errors}=setup(),pending=[];
+  const {c,errors}=setup(),pending=[];c.S.chatAgent='chosen';
   c.api=(_url,opts)=>new Promise(resolve=>pending.push({resolve,signal:opts.signal}));
   const old=c.loadChat(c.S.chat),same=c.loadChat(c.S.chat);assert.equal(pending.length,1);
   const fresh=c.loadChat(c.S.chat,{force:true});assert.equal(pending.length,2);assert.equal(pending[0].signal.aborted,true);
   pending[1].resolve({turns:[{text:'latest'}],options:{agent:'codex'}});await fresh;
   pending[0].resolve({turns:[{text:'old'}],options:{agent:'wrong'}});await Promise.all([old,same]);
-  assert.equal(c.S.chatTurns[c.S.chat][0].text,'latest');assert.equal(c.S.chatAgent,'codex');assert.deepEqual(errors,[]);
+  assert.equal(c.S.chatTurns[c.S.chat][0].text,'latest');assert.equal(c.S.chatAgent,'chosen');assert.deepEqual(errors,[]);
 });
 test('malformed history becomes an explicit failure instead of an endless loading placeholder',async()=>{
   const {c}=setup();c.api=async()=>({ok:true});await c.loadChat(c.S.chat);

@@ -16,6 +16,40 @@ def _run(user, prompt, answer, at, key, agent="claude"):
                     prompt=prompt, output=json.dumps({"answer": answer}), data={"conversation": key, "agent": agent}, started_at=at)
 
 
+def test_model_switch_from_browser_includes_history_before_visible_tail(session_factory, policy, provider, backend,
+                                                                        user, session, monkeypatch):
+    key = "chat:browser-handoff"
+    start = datetime.now(timezone.utc) - timedelta(hours=1)
+    for i in range(15):
+        session.add(_run(user, f"q{i}", f"a{i}", start + timedelta(seconds=i), key))
+    session.commit()
+    received = []
+
+    def capture(self, u, text, **kw):
+        received.extend(kw["history"])
+        return {"ok": True, "text": "ok"}
+
+    monkeypatch.setattr(AgentRouter, "ask", capture)
+    app = create_app(session_factory=session_factory,
+                     runtime_factory=lambda s: Runtime(s, policy=policy, provider=provider, translation_backend=backend))
+    with TestClient(app) as client:
+        tail = [{"role": role, "text": f"{prefix}{i}"} for i in range(9, 15)
+                for role, prefix in (("user", "q"), ("assistant", "a"))]
+        reply = client.post(f"/v1/users/{user.id}/agents/ask", json={
+            "conversation": key, "text": "continue", "agent": "new-model", "history": tail,
+        })
+        assert reply.status_code == 200, reply.text
+        assert [turn["text"] for turn in received] == [s for i in range(15) for s in (f"q{i}", f"a{i}")]
+        received.clear()
+        tail[0]["text"] = "edited question"
+        reply = client.post(f"/v1/users/{user.id}/agents/ask", json={
+            "conversation": key, "text": "continue", "agent": "new-model", "history": tail,
+        })
+        assert reply.status_code == 200, reply.text
+        assert [turn["text"] for turn in received[:18]] == [s for i in range(9) for s in (f"q{i}", f"a{i}")]
+        assert received[18:] == tail
+
+
 def test_second_opinion_branch_and_pin(session_factory, policy, provider, backend, user, session, monkeypatch):
     now = datetime.now(timezone.utc)
     r1, r2 = _run(user, "先问一", "答一", now - timedelta(minutes=9), "chat:x"), _run(user, "再问二", "答二", now - timedelta(minutes=5), "chat:x")

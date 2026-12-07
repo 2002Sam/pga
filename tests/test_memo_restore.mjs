@@ -28,7 +28,7 @@ test('folded memos leave the top bar and return when restored',()=>{
 test('expanded memo has a visible title in top bar, without a conversation key',()=>{
  const start=stage.indexOf('    if (w.memo || w.file) {',stage.indexOf('function stMap()'));
  const snippet=stage.slice(start,stage.indexOf('    if (lab && fits)',start));
- const ctx=vm.createContext({ST:{focus:null},w:{id:'memo-1',memo:'note'},memoNodeTitle:()=> '📝 备忘',p:{x:0,w:100},k:1,esc:s=>s});
+ const ctx=vm.createContext({ST:{focus:null},w:{id:'memo-1',memo:'note'},memoNodeTitle:()=> '📝 备忘',textX:0,textWidth:100,prefixWidth:0,esc:s=>s});
  vm.runInContext('let lab="";'+snippet+'globalThis.result=lab;',ctx);
  assert.match(ctx.result,/mlabel/);assert.match(ctx.result,/📝 备忘/);
 });

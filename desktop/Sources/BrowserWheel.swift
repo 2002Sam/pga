@@ -22,8 +22,8 @@ enum BrowserWheelBridge {
     static func payload(deltaX: Double, deltaY: Double, precise: Bool,
                         shiftKey: Bool, rightButton: Bool,
                         controlKey: Bool, metaKey: Bool,
-                        stageWheel: Bool) -> [String: Any]? {
-        guard stageWheel, (shiftKey || rightButton), !controlKey, !metaKey else { return nil }
+                        stageWheel: Bool, horizontalPan: Bool = false) -> [String: Any]? {
+        guard stageWheel, (shiftKey || rightButton || (horizontalPan && abs(deltaX) > abs(deltaY))), !controlKey, !metaKey else { return nil }
         let unit = precise ? 1.0 : 32.0
         return ["deltaX": -deltaX * unit,
                 // WebKit exposes the opposite sign from AppKit on both axes.

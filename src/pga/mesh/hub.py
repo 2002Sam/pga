@@ -42,7 +42,10 @@ class MeshHub:
         self.stop = asyncio.Event()
         self.last_scan = None
         self.revision = 0
-        self.client = httpx.AsyncClient(timeout=10, trust_env=False)
+        # Relay latency can outlast the peer HTTP server's keep-alive window.
+        # Each request gets a fresh stream on the existing QUIC session.
+        self.client = httpx.AsyncClient(timeout=10, trust_env=False,
+                                        headers={"Connection": "close"} if cfg.iroh_enabled else None)
         if local_live is None:
             from pga.agents import live
             local_live = live.snapshot
@@ -135,8 +138,12 @@ class MeshHub:
         if not self.iroh.ready:
             await self.iroh.start(self.cfg)
         contacts = self.iroh.sync_contacts()
-        changed = {url for url, p in contacts.items() if url in self.iroh_tickets and p.ticket != self.iroh_tickets[url]}
-        for url in (self.iroh_tasks.keys() - contacts.keys()) | changed:
+        for url in contacts.keys() & self.iroh_tasks.keys():
+            ticket = contacts[url].ticket
+            if ticket != self.iroh_tickets[url]:
+                self.iroh.transport.refresh_gateway_address(ticket)
+                self.iroh_tickets[url] = ticket
+        for url in self.iroh_tasks.keys() - contacts.keys():
             task = self.iroh_tasks.pop(url)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

@@ -346,10 +346,42 @@ function openFound(key, cid) {
   if (cid) { const x = (S.tl?.sessions || []).find((y) => y.item === key); S.chat = null; S.imp = { cid, key, line: x?.line || key }; renderChat(); loadImported(cid); return; }
   S.imp = null; S.chat = key; S.tlSel = key; history.replaceState(null, "", qs()); renderTimeline(); renderChat(); loadChat(key);
 }
+function editChatTitle(current, category = false) {
+  return new Promise(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "title-editor";
+    const label = category ? L("分区名称", "Section name") : L("对话标题", "Conversation title");
+    dialog.setAttribute("aria-label", label);
+    dialog.innerHTML = `<form method="dialog" class="form"><label>${label}<input type="text" name="title" maxlength="${category ? 60 : 80}"></label>
+      <p>${category ? L("保存后，整个分区将使用新名称。", "Saving renames the entire section.") : L("留空可恢复自动标题。", "Leave empty for an automatic title.")}</p>
+      <div class="row"><button value="save" class="primary">${L("保存", "Save")}</button>
+      <button value="cancel">${L("取消", "Cancel")}</button></div></form>`;
+    const input = dialog.querySelector("input");
+    input.value = current;
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "save" ? input.value : null);
+    }, {once: true});
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+    input.select();
+  });
+}
 async function renameChat(key, shownTitle) {
   if (typeof isQaFeed === "function" && isQaFeed(key)) return;
+  const project = window.pmProjectFor?.(key);
+  if (project) {
+    if (project === PJN) return toast(L("默认分区保留此名称", "The default section has a fixed name"));
+    const name = (await editChatTitle(project, true))?.trim();
+    if (!name || name === project) return;
+    try { await pjRename(project, name); toast(L("分区已改名", "Section renamed")); }
+    catch (err) { toast(err.message); }
+    return;
+  }
   const cur = shownTitle || (S.allChats || []).find((c) => c.key === key)?.title || "";
-  const t = prompt(L("这段对话叫什么？手动命名后会固定标题，留空恢复自动更新。", "Name this conversation. Manual names stay fixed; leave empty for automatic titles."), cur); if (t === null) return;
+  const t = await editChatTitle(cur);
+  if (t === null) return;
   try {
     const saved = await api(`/v1/users/${S.uid}/chats/title`, { method: "PUT", body: { key, title: t } });
     (S.chatTitles ||= {})[key] = saved.title;

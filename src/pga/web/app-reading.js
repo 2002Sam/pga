@@ -190,10 +190,11 @@ function readingRender(info) {
   r.controls.append(toggle,tools);
   tools.append(readerButton('问答',()=>readingChatSet(r,!document.documentElement.classList.contains('reading-chat-open'))));
   tools.append(readerButton('← 来源对话', () => pjGo(info.parent)), readerElement('span', 'reading-format', '段落下方显示译文'));
-  tools.append(readerButton('打开原件 ↗', () => {
+  r.openOriginalButton=readerButton('打开原件 ↗', () => {
     if (info.web) window.open(info.source, '_blank', 'noopener');
     else if (r.documentURL) window.open(r.documentURL, '_blank', 'noopener');
-  }), readerButton('重新载入', () => readingLoad(r)));
+  });
+  tools.append(readerButton('重新载入', () => readingLoad(r)));
   r.downloadButton=readerButton('下载原文件',()=>readingFileAction(r,'download'));
   r.revealButton=readerButton('在文件夹中显示',()=>readingFileAction(r,'reveal'));
   r.openSystemButton=readerButton('↗',()=>readingFileAction(r,'open'),'reading-open-system');
@@ -251,7 +252,7 @@ function readingRender(info) {
     translationBar.append(r.webBack, r.webForward, reload);
   }
   r.service = readerServiceSelect(S.uid, () => readingChangeService(r));
-  translationBar.append(r.translateButton);tools.append(language,r.service,r.progress); tools.append(r.sync);r.translations.append(r.rows); grid.append(r.original, r.translations);
+  translationBar.append(r.translateButton,r.openOriginalButton);tools.append(language,r.service,r.progress); tools.append(r.sync);r.translations.append(r.rows); grid.append(r.original, r.translations);
   r.status = readerElement('div', 'reading-status'); r.status.setAttribute('role', 'status');
   r.history = readerElement('details', 'reading-history'); r.history.open = false;
   r.historyLabel = readerElement('summary', '', '本资料的问答'); r.log = readerElement('div', 'reading-log');
@@ -462,6 +463,8 @@ function readingWeb(r, info) {
         sync();
       } catch { r.webBack.disabled = r.webForward.disabled = true; }
     });
+    // Reuse the stage's nested-frame gesture handlers for readable web previews.
+    if (window.frameElement?.closest('.stnode')) window.top.stFileGestureFrame?.(frame);
     if(info.frameable!==false)r.original.append(frame);
     else r.original.append(readerElement('p','reading-source-hint','原站不允许内嵌，请使用 PGA 桌面端或打开原件。'));
     r.translateButton.disabled=true;r.translateButton.title='原网页翻译需要 PGA 桌面端';
